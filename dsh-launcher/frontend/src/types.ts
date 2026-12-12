@@ -15,8 +15,8 @@ export interface Instance {
   id: string;
   name: string;
   directory: string;
-  /** 工作目录由启动器按「设置 → 工作目录 + 版本号」自动创建（创建时没指定启动目录）。
-   *  编辑时会跟随版本号重新计算；明确填了目录的老实例为 false，两种模式共存。 */
+  /** 工作目录由启动器按「设置 → 工作目录 + 版本号」自动创建（用户显式选择「自动创建」）。
+   *  编辑时会跟随版本号重新计算；选择「手动指定」的实例为 false，两种模式共存。 */
   autoDir?: boolean;
   version: string;      // "latest" or an exact version
   localVersion: string; // detected in dir, informational

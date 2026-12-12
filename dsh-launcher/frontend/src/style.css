@@ -1519,6 +1519,14 @@ body.resizing .log-drawer { transition: none; }
   font-family: var(--mono);
 }
 .field input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+/* 自动目录：展示最终路径但不可编辑（实例表单，「自动创建」模式）。 */
+.field input.auto-dir-readonly {
+  background: var(--panel);
+  border-style: dashed;
+  color: var(--text-2);
+  cursor: default;
+}
+.field input.auto-dir-readonly:focus { border-color: var(--border); box-shadow: none; }
 .row input { flex: 1; }
 .version-select {
   flex: 1;

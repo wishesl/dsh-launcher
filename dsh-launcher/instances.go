@@ -16,8 +16,8 @@ type Instance struct {
 	Name      string `json:"name"`
 	Directory string `json:"directory"`
 	// AutoDir = true 表示这个工作目录是启动器按「设置 → 工作目录 + 版本号」自动建的
-	// （用户创建实例时没指定启动目录）。编辑实例时它会跟随版本号 / 工作目录重新计算；
-	// 明确填了启动目录的老实例保持 AutoDir=false，两者共存。
+	// （用户在表单里显式选择「自动创建」）。编辑实例时它会跟随版本号 / 工作目录重新计算；
+	// 选择「手动指定」的老实例保持 AutoDir=false，两者共存。
 	AutoDir      bool      `json:"autoDir"`
 	Version      string    `json:"version"`      // "latest" or an exact version
 	LocalVersion string    `json:"localVersion"` // detected in dir, informational

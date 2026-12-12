@@ -320,9 +320,9 @@ export default function SettingsView({
       <div className="settings-section">
         <h3>工作目录</h3>
         <p className="desc">
-          新建实例时「启动目录」可以留空：启动器会在工作目录下按版本号自动创建子目录，
-          作为该实例的启动目录。默认工作目录是用户主目录下的{' '}
-          <code className="mono">dsh_versions</code>，因此会得到{' '}
+          新建实例时「启动目录」分两种：选「自动创建」会在工作目录下按版本号建子目录
+          （表单里只读展示最终路径、不可修改）；选「手动指定」则自己选固定目录（旧模式）。
+          默认工作目录是用户主目录下的 <code className="mono">dsh_versions</code>，因此自动模式会得到{' '}
           <code className="mono">dsh_versions/0.3.0-rc.1</code> 这样的目录。
           明确填了启动目录的旧实例不受影响；改这里不会搬移已创建的实例，
           自动实例在下次保存时会按当前工作目录重算目录（旧目录保留）。

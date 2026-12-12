@@ -344,7 +344,8 @@ func (a *App) SaveInstance(inst Instance) ([]Instance, error) {
 		}
 		inst.Directory = filepath.Clean(strings.TrimSpace(inst.Directory))
 		inst.AutoDir = false
-	} else if inst.AutoDir || strings.TrimSpace(inst.Directory) == "" {
+	} else if inst.AutoDir {
+		// 自动模式由前端显式选择（AutoDir=true），后端才建版本目录。
 		dir := autoInstanceDir(a.effectiveWorkDir(), inst.Version)
 		if dir == "" {
 			return nil, fmt.Errorf("未设置工作目录，且无法确定用户主目录；请先在「设置 → 工作目录」里填写")
@@ -354,6 +355,9 @@ func (a *App) SaveInstance(inst Instance) ([]Instance, error) {
 		}
 		inst.Directory = dir
 		inst.AutoDir = true
+	} else if strings.TrimSpace(inst.Directory) == "" {
+		// 手动模式必须给目录：不再用"空目录 = 自动"去猜用户的意图。
+		return nil, fmt.Errorf("未指定启动目录：请选择固定目录，或切换到「自动创建」")
 	} else {
 		inst.Directory = filepath.Clean(strings.TrimSpace(inst.Directory))
 		inst.AutoDir = false

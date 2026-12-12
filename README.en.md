@@ -92,9 +92,10 @@ whether things work is always decided by the live probing above, and installing 
 2. **Get the app**: download the package for your platform directly from [Releases](https://github.com/wishesl/dsh-launcher/releases)
    (Windows `dsh-launcher-windows-amd64.exe` / macOS `dsh-launcher-darwin-*.zip` / Linux `dsh-launcher-linux-amd64.tar.gz`, no installation required);
    or clone the repository and build it yourself with `cd dsh-launcher && wails build`.
-3. **Add an instance**: left sidebar "Instances" → "+ Add Instance" → the launch directory **can be left empty**
-   (the launcher then creates a per-version folder under "Settings → Work directory", e.g. `dsh_versions/0.3.0-rc.1` by default);
-   or pick a project directory as before → pick a version ("Latest" or a specific one) → set the launch mode to
+3. **Add an instance**: left sidebar "Instances" → "+ Add Instance" → choose one of the two launch-directory modes:
+   **Auto** (creates a per-version folder under "Settings → Work directory", e.g. `dsh_versions/0.3.0-rc.1`
+   by default, with the final path shown read-only) or **Manual** (pick a fixed project directory as before) →
+   pick a version ("Latest" or a specific one) → set the launch mode to
    **Local copy** (officially recommended; agents can read the real source) → Save.
 4. **Start and open**: click "Start" on a card; the run-log panel on the right opens automatically and streams in real time. When
    "DSH ready · name · address" appears at the top, click it to open the DSH web UI in your browser (the card's URL is also clickable to copy).
@@ -131,9 +132,9 @@ What the launcher adds:
 - **Instance management**: each instance binds a directory and a version; card-based list with status indicators
   (starting / running / ready / stopped / crashed), supporting Start / Stop / Delete / Open Web.
   Cards support **drag reordering** (↑/↓ keys do the same), with the order persisted and the tray menu kept in sync.
-- **Automatic version directory**: the launch directory may be left empty — the launcher creates a version-named
-  folder under "Settings → Work directory" (default `~/dsh_versions`), one working directory per version.
-  Existing instances with an explicit directory are unaffected; both modes coexist.
+- **Two launch-directory modes**: choose **Auto** (the launcher creates a version-named folder under
+  "Settings → Work directory", default `~/dsh_versions`, and shows the final path read-only) or **Manual**
+  (a fixed directory, the old mode). Both coexist; editing an auto instance re-computes the folder for the version.
 - **Version queries**: shows the `latest`, `next` dist-tags, the full version history, and release times; marks the **best-fit version**;
   the actual local version is probed by reading `目录/node_modules/@deepseek-ai/dsh/package.json`.
   Version sources: **official registry first, npmmirror as fallback**.

@@ -126,6 +126,12 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
   });
   // 实例类型：版本启动（现有行为） / 源码启动（目录内源码 + 自定义命令）。
   const [sourceMode, setSourceMode] = useState<boolean>(editing ? !!editing.source : false);
+  // 启动目录方式：自动（工作目录 / 版本号，只读展示） / 手动（旧模式，自己选目录）。
+  // 新建实例默认自动；编辑时按实例原来的模式回填。
+  const [dirMode, setDirMode] = useState<'auto' | 'manual'>(() =>
+    editing ? (editing.autoDir ? 'auto' : 'manual') : 'auto'
+  );
+  const autoDirMode = !sourceMode && dirMode === 'auto';
   const [versionMode, setVersionMode] = useState<'latest' | 'spec'>(
     !editing || editing.version === 'latest' ? 'latest' : 'spec'
   );
@@ -152,6 +158,7 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
   const [localAddrs, setLocalAddrs] = useState<LocalAddress[]>([]);
   // 设置里生效的工作目录：只用于"启动目录留空"时的自动目录预览。
   const [workRoot, setWorkRoot] = useState('');
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const dirInputRef = useRef<HTMLInputElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
 
@@ -160,6 +167,10 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
   const dirProbeSeq = useRef(0);
 
   useEffect(() => {
+    if (autoDirMode) {
+      setDirExists(null);
+      return;
+    }
     const dir = form.directory.trim();
     if (!dir) {
       setDirExists(null);
@@ -175,7 +186,7 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
       }
     }, 350);
     return () => window.clearTimeout(t);
-  }, [form.directory]);
+  }, [form.directory, autoDirMode]);
 
   // #8: Esc closes the dialog; Enter submits.
   useEffect(() => {
@@ -187,6 +198,17 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
   }, [onClose]);
 
   const set = (patch: Partial<Instance>) => setForm((f) => ({ ...f, ...patch }));
+
+  // 显式选择两种目录方式之一：自动目录只读展示，手动目录才可编辑。
+  const chooseDirMode = (mode: 'auto' | 'manual') => {
+    if (dirMode === mode) return;
+    setDirMode(mode);
+    set({ localVersion: '' });
+    if (mode === 'manual') {
+      // 等手动输入框挂载后再聚焦，省一次点击。
+      window.setTimeout(() => dirInputRef.current?.focus(), 0);
+    }
+  };
 
   // Keep local list in sync when the App-level registry updates.
   useEffect(() => {
@@ -287,7 +309,8 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
   };
 
   useEffect(() => {
-    if (dirInputRef.current) dirInputRef.current.focus();
+    // 自动模式下目录是只读的，焦点落到名称输入框；手动模式仍优先聚焦目录。
+    (dirInputRef.current ?? nameInputRef.current)?.focus();
   }, []);
 
   const selectVersion = (value: string) => {
@@ -311,7 +334,7 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
   const rawVersion = sourceMode ? '' : versionMode === 'latest' ? 'latest' : form.version.trim();
   const chosenVersion = rawVersion === 'latest' ? registry?.latest || 'latest' : rawVersion;
   const offBestFit = !!bestFit && !!chosenVersion && chosenVersion !== bestFit;
-  // 启动目录留空时的实际目录：<工作目录>/<版本号>。latest 就用字面量 latest
+  // 自动目录模式下展示的最终路径：<工作目录>/<版本号>。latest 就用字面量 latest
   // （后端在保存时也不会为了解析 latest 去发网络请求）。
   const autoVersion = versionMode === 'latest' ? 'latest' : form.version.trim() || 'latest';
   const autoDirPreview = !sourceMode && workRoot ? joinPathPreview(workRoot, versionDirName(autoVersion)) : '';
@@ -374,8 +397,15 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
         : '…';
 
   const save = async () => {
-    if (sourceMode && !form.directory.trim()) {
-      setError('源码启动必须选择源码目录');
+    const autoDir = !sourceMode && dirMode === 'auto';
+    if (!autoDir && !form.directory.trim()) {
+      setError(
+        sourceMode ? '源码启动必须选择源码目录' : '请选择启动目录，或切换到「自动创建」'
+      );
+      return;
+    }
+    if (autoDir && !workRoot) {
+      setError('没有读取到工作目录，请先在「设置 → 工作目录」里填写');
       return;
     }
     if (!sourceMode && versionInvalid) {
@@ -399,8 +429,7 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
     setError(null);
     setSaving(true);
     try {
-      // 启动目录留空 = 自动模式（后端在「设置 → 工作目录」下按版本号建目录）。
-      const autoDir = !sourceMode && !form.directory.trim();
+      // 目录方式由「自动创建 / 手动指定」显式选择，不再用"输入框是否为空"猜。
       const payload: Instance = { ...form, source: sourceMode, autoDir };
       if (autoDir) payload.directory = '';
       if (sourceMode) {
@@ -476,75 +505,109 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
           <label className="field">
             <span className="field-label">名称</span>
             <input
+              ref={nameInputRef}
               value={form.name}
               onChange={(e) => set({ name: e.target.value })}
               placeholder="实例名称（默认取目录名）"
             />
           </label>
 
-          <label className="field">
-            <span className="field-label">启动目录</span>
-            <div className="row">
-              <input
-                ref={dirInputRef}
-                value={form.directory}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  // 清空 = 切回自动目录：旧的本地副本信息不再对应当前目录，一并清掉。
-                  set(value.trim() ? { directory: value } : { directory: value, localVersion: '' });
-                }}
-                placeholder={
-                  sourceMode
-                    ? '选择/输入 DSH 源码目录'
-                    : '留空 = 自动创建（工作目录/版本号），或选择固定目录'
-                }
-              />
-              <button type="button" className="btn btn-ghost" onClick={pickDir}>浏览…</button>
-            </div>
-            <div className="field-hint">
-              {checking ? (
-                <span>检测本地副本中…</span>
-              ) : form.localVersion ? (
-                <span>
-                  本地已安装 DSH <b>{form.localVersion}</b>
-                  <button type="button" className="link-btn" onClick={detectLocal}>重新检测</button>
-                </span>
-              ) : form.directory ? (
-                sourceMode ? (
-                  <span>
-                    源码模式：不安装 DSH 副本，直接运行目录内源码（先点「安装到目录」执行初始化+构建）
-                  </span>
-                ) : (
-                  <span>
-                    该目录没有本地 DSH 副本（启动时将按版本从 npm 拉取）
-                    <button type="button" className="link-btn" onClick={detectLocal}>检测</button>
-                  </span>
-                )
-              ) : !sourceMode ? (
-                <span>
-                  未指定启动目录：将自动使用 <code className="mono">{autoDirPreview || '…'}</code>
-                  （工作目录可在「设置 → 工作目录」里修改）
-                </span>
-              ) : null}
-            </div>
-            {!sourceMode && form.directory.trim() && (
-              <div className="field-hint">
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => set({ directory: '', localVersion: '' })}
-                >
-                  清空并改用自动目录
-                </button>
+          <div className="field">
+            <span className="field-label">{sourceMode ? '源码目录' : '启动目录'}</span>
+
+            {/* 两种目录方式显式二选一：自动模式只读展示最终路径，手动模式才可编辑。 */}
+            {!sourceMode && (
+              <div className="radio-row">
+                <label className={`radio-card ${dirMode === 'auto' ? 'selected' : ''}`}>
+                  <input
+                    type="radio"
+                    name="dirmode"
+                    checked={dirMode === 'auto'}
+                    onChange={() => chooseDirMode('auto')}
+                  />
+                  <span className="radio-title">自动创建 <span className="tag-warn">推荐</span></span>
+                  <span className="radio-sub">设置里的工作目录 / 版本号</span>
+                </label>
+                <label className={`radio-card ${dirMode === 'manual' ? 'selected' : ''}`}>
+                  <input
+                    type="radio"
+                    name="dirmode"
+                    checked={dirMode === 'manual'}
+                    onChange={() => chooseDirMode('manual')}
+                  />
+                  <span className="radio-title">手动指定</span>
+                  <span className="radio-sub">选择一个固定目录（旧模式）</span>
+                </label>
               </div>
             )}
-            {/* #9: existence warning */}
-            {form.directory.trim() && dirExists === false && (
-              <div className="field-warn">
-                ⚠ 目录当前不存在：直接「启动」会失败；「安装到目录」会自动创建它。请确认路径没有手误。
-              </div>
+
+            {autoDirMode ? (
+              <>
+                <div className="row">
+                  <input
+                    className="auto-dir-readonly"
+                    value={autoDirPreview || '…'}
+                    readOnly
+                    aria-readonly="true"
+                    tabIndex={-1}
+                    title="自动目录不可修改；工作目录可在「设置 → 工作目录」里修改"
+                  />
+                </div>
+                <div className="field-hint">
+                  自动目录不可修改；工作目录可在「设置 → 工作目录」里修改。
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="row">
+                  <input
+                    ref={dirInputRef}
+                    value={form.directory}
+                    onChange={(e) => set({ directory: e.target.value, localVersion: '' })}
+                    placeholder={
+                      sourceMode
+                        ? '选择/输入 DSH 源码目录'
+                        : '选择/输入固定的 DSH 启动目录'
+                    }
+                  />
+                  <button type="button" className="btn btn-ghost" onClick={pickDir}>浏览…</button>
+                </div>
+                <div className="field-hint">
+                  {checking ? (
+                    <span>检测本地副本中…</span>
+                  ) : form.localVersion ? (
+                    <span>
+                      本地已安装 DSH <b>{form.localVersion}</b>
+                      <button type="button" className="link-btn" onClick={detectLocal}>重新检测</button>
+                    </span>
+                  ) : form.directory ? (
+                    sourceMode ? (
+                      <span>
+                        源码模式：不安装 DSH 副本，直接运行目录内源码（先点「安装到目录」执行初始化+构建）
+                      </span>
+                    ) : (
+                      <span>
+                        该目录没有本地 DSH 副本（启动时将按版本从 npm 拉取）
+                        <button type="button" className="link-btn" onClick={detectLocal}>检测</button>
+                      </span>
+                    )
+                  ) : (
+                    <span>
+                      {sourceMode
+                        ? '请选择或输入 DSH 源码目录。'
+                        : '请选择或输入一个固定目录；想按版本自动建目录请切到「自动创建」。'}
+                    </span>
+                  )}
+                </div>
+                {/* #9: existence warning */}
+                {form.directory.trim() && dirExists === false && (
+                  <div className="field-warn">
+                    ⚠ 目录当前不存在：直接「启动」会失败；「安装到目录」会自动创建它。请确认路径没有手误。
+                  </div>
+                )}
+              </>
             )}
-          </label>
+          </div>
 
           {!sourceMode && (
           <>

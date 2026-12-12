@@ -67,7 +67,7 @@ func TestSaveInstanceAutoDirectory(t *testing.T) {
 		t.Fatalf("SetWorkDir: %v", err)
 	}
 
-	list, err := app.SaveInstance(Instance{Name: "", Version: "0.3.0-rc.1"})
+	list, err := app.SaveInstance(Instance{Name: "", Version: "0.3.0-rc.1", AutoDir: true})
 	if err != nil {
 		t.Fatalf("SaveInstance(auto): %v", err)
 	}
@@ -124,6 +124,14 @@ func TestSaveInstanceSourceRequiresDirectory(t *testing.T) {
 	app := newWorkDirTestApp(t)
 	if _, err := app.SaveInstance(Instance{Name: "src", Source: true}); err == nil {
 		t.Fatal("source mode with empty directory must be rejected")
+	}
+}
+
+// 手动模式必须给目录：空的 Directory 不再被当成"自动"。
+func TestSaveInstanceManualModeRequiresDirectory(t *testing.T) {
+	app := newWorkDirTestApp(t)
+	if _, err := app.SaveInstance(Instance{Name: "manual", Version: "0.3.0-rc.1"}); err == nil {
+		t.Fatal("manual mode with empty directory must be rejected")
 	}
 }
 
