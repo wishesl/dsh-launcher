@@ -989,6 +989,17 @@ export default function App() {
     }
     // 不再弹 confirm：用户点「重启 DSH」就是要重启，弹原生 confirm 是 wails.localhost 风格很丑。
     try {
+      // 刚切进内嵌视图 / 刚启动实例时，内嵌地址的解析可能还没跑完。此时直接 stop 会让
+      // GetEmbedURL 立刻变空，页面被「正在解析」占位顶掉；先把当前 token 地址固定下来，
+      // iframe 才能带着旧页面跨过重启（新 token 同源时再让页面自己重连）。
+      if (embedMode) {
+        const url = await api.getEmbedURL(dshLive.id).catch(() => '');
+        if (url) {
+          embedUrlRef.current = url;
+          setEmbedUrl(url);
+          setEmbedNote('');
+        }
+      }
       await api.stopInstance(dshLive.id);
       showToast(`正在重启 ${dshLive.name}…`);
       setActiveLogId(dshLive.id);

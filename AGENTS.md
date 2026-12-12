@@ -367,4 +367,6 @@ gnome-shell），这条链**从不读 `~/.bashrc`**；而 nvm / fnm / volta / as
 - 拿到"同一 origin、只是 token 变了"的新地址时**保持 iframe 不动**（换 src 会把正在重连的页面再加载一次）；
   只有 host / port 变了才换 src。
 - 手动「刷新界面」会先向后端取一次最新 token 再重载（重启后旧 token 可能已失效）。
-- `restartDsh` 仍走 stop→launch；空窗期只影响状态徽标，不影响 iframe。
+- `restartDsh` 仍走 stop→launch；空窗期只影响状态徽标，不影响 iframe。**stop 前先调一次
+  `GetEmbedURL` 固化当前 token 地址** —— 刚切进内嵌视图时解析可能还没跑完，先 stop 会让地址
+  立刻变空，页面被「正在从实例启动日志解析 DSH 地址…」顶掉（重启前已就绪的实例不该出现这个）。
