@@ -469,11 +469,18 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
                 .filter((a) => a && a !== '--no-open')
                 .join(' ')}
               onChange={(e) => set({ extraArgs: e.target.value })}
-              placeholder="如 --port 3081（将追加到 dsh web 之后）"
+              placeholder="如 --port 3081 --host 192.168.1.20（将追加到 dsh web 之后）"
             />
             <div className="field-hint">
               最终命令示例：
               <code className="mono">{form.pkgMgr === 'local' ? 'npx @deepseek-ai/dsh' : (form.pkgMgr === 'npx' ? 'npx -y' : 'pnpm dlx')} {form.pkgMgr === 'local' ? '' : '@deepseek-ai/dsh@' + (versionMode === 'latest' ? 'latest' : (form.version || '…'))} web{form.extraArgs.split(/\s+/).filter((a) => a && a !== '--no-open').join(' ') ? ' ' + form.extraArgs.split(/\s+/).filter((a) => a && a !== '--no-open').join(' ') : ''}{noOpen ? ' --no-open' : ''}</code>
+            </div>
+            <div className="field-hint">
+              想让手机 / 另一台设备登录（DSH 0.3.0+ 的「远程连接」）：同局域网用
+              <code className="mono">--host 192.168.1.20</code>；走反代 / 公网 / VPN 再加
+              <code className="mono">--public-url https://…/ --trusted-host …</code>（两个都要给，缺 trusted-host 会判「不可信地址」）。
+              绑了 <code className="mono">--host</code> 之后本机 <code className="mono">127.0.0.1</code> 不再监听，
+              「已就绪」标签与内嵌视图会跟着改成那个地址。
             </div>
           </div>
 

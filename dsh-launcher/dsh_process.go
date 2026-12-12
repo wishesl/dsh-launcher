@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -38,9 +39,6 @@ type StatusEvent struct {
 	WebUrl     string `json:"webUrl,omitempty"`
 	ExitCode   int    `json:"exitCode,omitempty"`
 }
-
-// webURLRe matches the local web address DSH prints once it starts listening.
-var webURLRe = regexp.MustCompile(`https?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?::(\d{2,5}))?`)
 
 // Source-mode default commands (源码启动). The user may override each in the
 // form; the defaults mirror the standard DSH source workflow:
@@ -83,35 +81,71 @@ func effectiveSourceCmd(cmd, def string) string {
 	return def
 }
 
-// extractWebURL returns a normalized http://127.0.0.1:<port> URL from an
-// output line, or "" if the line does not advertise one.
+// extractWebURL returns the advertised base URL (scheme://host[:port][/mount],
+// 去掉 query) from an output line, or "" when the line advertises none.
+//
+// 主机**照原样保留**，不再归一成 127.0.0.1：
+//   - `--host <局域网 IP>`：只有那个地址在监听，127.0.0.1 根本连不上；
+//   - `--public-url https://host/ui/`：还带挂载前缀，前缀丢了反代就打不到 DSH。
+//
+// 通配地址（0.0.0.0 / [::]）不是可连接目标，只在拨号时换成本机回环（见 dialTarget）。
 func extractWebURL(line string) string {
-	m := webURLRe.FindStringSubmatch(line)
-	if m == nil {
+	u, ok := firstAdvertisedURL(line)
+	if !ok {
 		return ""
 	}
-	port := m[1]
-	if port == "" {
-		return "" // scheme mention without a port is not usable
-	}
-	return "http://127.0.0.1:" + port
+	return baseOfAdvertised(u)
 }
 
-// authWebURLRe matches a local DSH web address *including* its query string. The
-// startup line carries the per-run session token there
-// (e.g. `dsh web: http://127.0.0.1:3080/?token=…`). Only the embedded-browser
-// mode needs it — the plain URL above deliberately drops the token.
-var authWebURLRe = regexp.MustCompile(`https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{2,5})(?:/[^\s"'<>]*)?`)
-
-// extractAuthWebURL returns the token-bearing local URL from an output line, or
-// "" when the line advertises none. A URL without `token=` is ignored because
-// the plain candidate list already covers it.
+// extractAuthWebURL returns the full advertised URL — query 一起留着 — when it
+// carries exactly one non-empty `token` parameter (DSH 每次启动换一次会话令牌，
+// 只有内嵌模式需要它)。否则返回 ""：普通地址已由 extractWebURL 覆盖。
 func extractAuthWebURL(line string) string {
-	u := authWebURLRe.FindString(line)
-	if u == "" || !strings.Contains(u, "token=") {
+	u, ok := firstAdvertisedURL(line)
+	if !ok || !hasLaunchToken(u) {
 		return ""
 	}
-	return u
+	return u.String()
+}
+
+// advertisedURLRe matches any absolute http(s) URL.
+//
+// ⚠️ 别把主机再收紧成 loopback：0.3.0 起 `--host <局域网 IP>` / `--public-url`
+// 会把对外地址印在横幅上，只认 127.0.0.1 / localhost 时横幅解析不到地址 → 实例
+// forever「启动中」（进不了 ready），内嵌视图也没有 URL。
+var advertisedURLRe = regexp.MustCompile(`https?://[^\s"'<>]+`)
+
+// urlTrailingJunk 是横幅里可能跟在地址后面的标点（中英文都算）。
+// 只从**末尾**剥：URL 内部的 `.` `:` 等是合法字符。
+const urlTrailingJunk = ".,;:!?，。；：！？、）》」』】)]}"
+
+// firstAdvertisedURL 取出（并规整）一行里的第一个 URL。
+func firstAdvertisedURL(line string) (*url.URL, bool) {
+	raw := strings.TrimRight(advertisedURLRe.FindString(line), urlTrailingJunk)
+	if raw == "" {
+		return nil, false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return nil, false
+	}
+	return u, true
+}
+
+// baseOfAdvertised 剥掉 query / fragment 与末尾斜杠，只留 scheme://host[:port][/mount]。
+func baseOfAdvertised(u *url.URL) string {
+	path := strings.TrimRight(u.Path, "/")
+	if path == "/" {
+		path = ""
+	}
+	return u.Scheme + "://" + u.Host + path
+}
+
+// hasLaunchToken reports whether the URL carries exactly one non-empty `token`
+// parameter (语义与 DSH 内部的 tokenMatches 前置检查一致)。
+func hasLaunchToken(u *url.URL) bool {
+	tokens := u.Query()["token"]
+	return len(tokens) == 1 && tokens[0] != ""
 }
 
 // webBannerRe matches DSH's own "web is up" startup advertisement, e.g.
@@ -139,7 +173,14 @@ func webAddresses(line string) (candidate, authURL string) {
 	if !isWebBannerLine(line) {
 		return "", ""
 	}
-	return extractWebURL(line), extractAuthWebURL(line)
+	u, ok := firstAdvertisedURL(line)
+	if !ok {
+		return "", ""
+	}
+	if hasLaunchToken(u) {
+		return baseOfAdvertised(u), u.String()
+	}
+	return baseOfAdvertised(u), ""
 }
 
 // managedProcess wraps a running DSH process for one instance.
@@ -162,6 +203,11 @@ type managedProcess struct {
 	urlMu         sync.Mutex
 	candidates    []string // web URLs advertised by the process output, in order
 	authURL       string   // newest token-bearing URL from the startup log (内嵌模式用)
+	workingBase   string   // 探通的那个基地址（探活写回；内嵌地址用它 + token 拼）
+	// probeFallbacks 是"本机一定能连"的兜底地址（按实例配置的 --host/--port 推）。
+	// 为什么需要：`--public-url` 下横幅只印对外地址，反代 / VPN 后面的那个地址
+	// 本机不一定连得上，但实例确实起来了 —— 不兜底就永远进不了 ready。
+	probeFallbacks []string
 }
 
 // newLaunchID 生成一次启动的随机凭据（16 位十六进制）。
@@ -219,8 +265,10 @@ func (p *managedProcess) setAuthWebURL(u string) {
 // authWebURL returns the last token-bearing URL, or "" when none was seen yet.
 func (p *managedProcess) authWebURL() string {
 	p.urlMu.Lock()
-	defer p.urlMu.Unlock()
-	return p.authURL
+	auth := p.authURL
+	base := p.workingBase
+	p.urlMu.Unlock()
+	return composeEmbedURL(base, auth)
 }
 
 // takeWebCandidates drains the candidate list.
@@ -230,6 +278,13 @@ func (p *managedProcess) takeWebCandidates() []string {
 	out := p.candidates
 	p.candidates = nil
 	return out
+}
+
+// setWorkingBase records the base URL that actually answered (探活成功那一刻)。
+func (p *managedProcess) setWorkingBase(u string) {
+	p.urlMu.Lock()
+	p.workingBase = u
+	p.urlMu.Unlock()
 }
 
 func (p *managedProcess) stop() {
@@ -406,6 +461,11 @@ func (a *App) LaunchInstance(id string) error {
 		cmd:        cmd,
 		done:       make(chan struct{}),
 	}
+	// 探活兜底：`--public-url` 下横幅只印对外地址，本机不一定连得上（反代 / VPN）。
+	// 按实例配置的 --host/--port 另推一个本机地址，探通也算 ready。
+	if fb, ok := configuredServiceURL(&snapshot); ok && fb != "" {
+		mp.probeFallbacks = []string{fb}
+	}
 	// Assign the child to a KILL_ON_JOB_CLOSE job: if the launcher dies hard
 	// (crash / Task Manager / power loss), the kernel reaps the whole tree.
 	mp.job = newKillOnCloseJob()
@@ -555,10 +615,14 @@ func exitCodeOf(err error) (int, string) {
 }
 
 // probeReady watches the process's advertised web URLs and dials them until
-// one accepts TCP connections, then emits status "ready" with the URL.
+// one accepts TCP connections, then emits status "ready" with that URL.
+//
+// 顺序：先试**进程自己公布的地址**（--host 的局域网 IP / --public-url 的对外
+// 地址），再试本机回环兜底。写回 status 的是**真正探通**的那一个 —— 「已就绪」
+// 标签要能点开，公布一个本机连不上的地址等于给用户一个死链接。
 func (a *App) probeReady(mp *managedProcess) {
 	deadline := time.Now().Add(3 * time.Minute)
-	tried := map[string]bool{}
+	var advertised []string
 	for time.Now().Before(deadline) {
 		select {
 		case <-mp.done:
@@ -566,27 +630,19 @@ func (a *App) probeReady(mp *managedProcess) {
 		default:
 		}
 		for _, u := range mp.takeWebCandidates() {
-			tried[u] = false
-		}
-		for u, reached := range tried {
-			if reached {
-				continue
+			if !containsString(advertised, u) {
+				advertised = append(advertised, u)
 			}
-			if dialLocalWeb(u, 700*time.Millisecond) {
-				tried[u] = true
-				a.mu.Lock()
-				if cur := a.store.find(mp.instanceID); cur != nil {
-					cur.Status = "ready"
-					cur.WebUrl = u
-				}
-				a.mu.Unlock()
-				a.emit("dsh:status", StatusEvent{
-					InstanceID: mp.instanceID,
-					Status:     "ready",
-					PID:        mp.pid,
-					WebUrl:     u,
-				})
-				a.systemLog(mp.instanceID, mp.pid, "web 已就绪: "+u)
+		}
+		targets := advertised
+		for _, fb := range mp.probeFallbacks {
+			if !containsString(targets, fb) {
+				targets = append(targets, fb)
+			}
+		}
+		for _, u := range targets {
+			if dialWebURL(u, 700*time.Millisecond) {
+				a.markReady(mp, u)
 				return
 			}
 		}
@@ -594,18 +650,92 @@ func (a *App) probeReady(mp *managedProcess) {
 	}
 }
 
-// dialLocalWeb checks that the host:port of u accepts TCP connections.
-func dialLocalWeb(u string, timeout time.Duration) bool {
-	idx := strings.LastIndex(u, ":")
-	if idx < 0 {
+// markReady flips the instance to ready with the URL that answered.
+func (a *App) markReady(mp *managedProcess, u string) {
+	mp.setWorkingBase(u)
+	a.mu.Lock()
+	if cur := a.store.find(mp.instanceID); cur != nil {
+		cur.Status = "ready"
+		cur.WebUrl = u
+	}
+	a.mu.Unlock()
+	a.emit("dsh:status", StatusEvent{
+		InstanceID: mp.instanceID,
+		Status:     "ready",
+		PID:        mp.pid,
+		WebUrl:     u,
+	})
+	a.systemLog(mp.instanceID, mp.pid, "web 已就绪: "+u)
+}
+
+// dialTarget turns a URL into the host:port net.Dial wants.
+//
+// 通配地址（0.0.0.0 / [::]）换成本机回环：它们只是"绑在所有接口上"的写法，
+// 不是可连接的目标。没写端口时按 scheme 补 80 / 443（--public-url 常不带端口）。
+func dialTarget(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return "", false
+	}
+	host := u.Hostname()
+	switch host {
+	case "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(host, port), true
+}
+
+// dialWebURL checks that the URL's authority accepts TCP connections.
+func dialWebURL(raw string, timeout time.Duration) bool {
+	addr, ok := dialTarget(raw)
+	if !ok {
 		return false
 	}
-	conn, err := net.DialTimeout("tcp", "127.0.0.1"+u[idx:], timeout)
+	conn, err := net.DialTimeout("tcp", addr, timeout)
 	if err != nil {
 		return false
 	}
 	_ = conn.Close()
 	return true
+}
+
+// composeEmbedURL 把带 token 的地址的查询串安到**探通的基地址**上，得到内嵌 iframe 该加载的地址。
+//
+// 为什么要换基地址：`--host <局域网 IP>` / `--public-url` 下横幅印的是对外地址，
+// 本机不一定连得上（反代 / VPN / DNS 只对别的设备有效），而 iframe 是这台机器在加载。
+// 基地址还没探通时（刚启动那一瞬）原样返回横幅地址。
+func composeEmbedURL(workingBase, authURL string) string {
+	if authURL == "" {
+		return ""
+	}
+	u, err := url.Parse(authURL)
+	if err != nil || u.Host == "" || !hasLaunchToken(u) {
+		return ""
+	}
+	if workingBase == "" {
+		return authURL
+	}
+	return strings.TrimRight(workingBase, "/") + "/?" + u.RawQuery
+}
+
+// containsString 是小工具：候选列表通常只有 1~2 项，线性扫足够。
+func containsString(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
 }
 
 // GetEmbedURL returns the token-bearing DSH web URL to embed in the launcher's

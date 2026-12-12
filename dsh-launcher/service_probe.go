@@ -23,6 +23,53 @@ type ServiceState struct {
 // in extraArgs.
 var extraPortRe = regexp.MustCompile(`--port(?:[=\s]+(\d+))?`)
 
+// extraHostRe mirrors --host N / --host=N. DSH 只接受**具体的接口地址**
+// （拒绝 0.0.0.0 之类通配），所以这里拿到的基本都是可连接的 host。
+// 远程访问（0.3.0+ 跨设备登录）就靠它把服务绑到局域网 IP 上：
+// 绑走之后 127.0.0.1 **不监听**，端口推导必须跟着 --host 走。
+var extraHostRe = regexp.MustCompile(`--host(?:[=\s]+("[^"]*"|'[^']*'|\S+))?`)
+
+// configuredServiceURL 只按实例配置（源码启动命令 / extraArgs）推地址，
+// **不看运行时捕获的地址** —— 探活兜底与"还没起来时该探哪个端口"都用它。
+// ok=false 表示推不出来（--port 0 由系统分配，只能等进程输出）。
+func configuredServiceURL(inst *Instance) (string, bool) {
+	host := "127.0.0.1"
+	port := 3080
+	texts := []string{}
+	if inst.Source {
+		texts = append(texts, strings.TrimSpace(inst.StartCmd))
+	}
+	texts = append(texts, strings.TrimSpace(inst.ExtraArgs))
+	// 优先级与旧实现一致：源码启动的 StartCmd 先于 extraArgs（用户把端口写进
+	// 自定义启动命令时，那条命令就是真相）。每个 flag 取**第一处**出现。
+	for _, text := range texts {
+		if m := extraPortRe.FindStringSubmatch(text); m != nil && m[1] != "" {
+			p, err := strconv.Atoi(m[1])
+			if err != nil {
+				continue
+			}
+			if p == 0 {
+				return "", false // OS-chosen port; unknown until process output
+			}
+			port = p
+			break
+		}
+	}
+	for _, text := range texts {
+		if m := extraHostRe.FindStringSubmatch(text); m != nil && m[1] != "" {
+			h := strings.Trim(m[1], `"'`)
+			if h != "" && h != "0.0.0.0" && h != "::" && h != "0:0:0:0:0:0:0:0" {
+				host = h
+				break
+			}
+		}
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	return fmt.Sprintf("http://%s:%d", host, port), true
+}
+
 // instanceServiceURL returns the URL the instance's DSH service should listen
 // on: the runtime-captured URL when known (needed for --port 0 auto ports),
 // otherwise the configured --port, defaulting to 3080. ok=false means the URL
@@ -31,29 +78,9 @@ func instanceServiceURL(inst *Instance) (string, bool) {
 	if u := strings.TrimSpace(inst.WebUrl); u != "" {
 		return u, true
 	}
-	// 源码启动：端口可能写在自定义启动命令里（pnpm dsh web --port 3081），
-	// 先于 extraArgs 解析。
-	if inst.Source {
-		if m := extraPortRe.FindStringSubmatch(strings.TrimSpace(inst.StartCmd)); m != nil && m[1] != "" {
-			p, err := strconv.Atoi(m[1])
-			if err == nil {
-				if p == 0 {
-					return "", false // OS-chosen port; unknown until process output
-				}
-				return fmt.Sprintf("http://127.0.0.1:%d", p), true
-			}
-		}
-	}
-	if m := extraPortRe.FindStringSubmatch(inst.ExtraArgs); m != nil && m[1] != "" {
-		p, err := strconv.Atoi(m[1])
-		if err == nil {
-			if p == 0 {
-				return "", false // OS-chosen port; unknown until process output
-			}
-			return fmt.Sprintf("http://127.0.0.1:%d", p), true
-		}
-	}
-	return "http://127.0.0.1:3080", true
+	// 源码启动的端口可能写在自定义启动命令里（pnpm dsh web --port 3081），
+	// configuredServiceURL 里先于 extraArgs 解析。
+	return configuredServiceURL(inst)
 }
 
 // probeService reports whether url answers an HTTP request. Any response

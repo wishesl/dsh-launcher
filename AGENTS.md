@@ -217,6 +217,14 @@ cd dsh-launcher && wails build
 9. **拿不准就不要下结论。** 本仓库反复踩到同一类错误：把探测的"没有证据"当成"失败"，于是功能
    一切正常却报红。凡是缺凭据、缺报告、状态还没落定的场合一律不报（或标 `unknown`），
    把确定的问题留给确定的证据。
+10. **启动横幅里的地址可以是任何 authority，别再按 loopback 写死。** 0.3.0 的远程访问
+    （`--host <局域网 IP>` / `--public-url … --trusted-host …`）会把对外地址印在同一行
+    `dsh web: …?token=…` 上。三条连带纪律：① `extractWebURL` 保留**原始 host**（绑了局域网 IP
+    后 `127.0.0.1` 不监听；`--public-url` 还带挂载前缀）；② 探活按 `dialTarget(u)` 拨那个 host
+    （通配地址才换回环、没端口按 scheme 补 80/443），并额外兜底探一次 `configuredServiceURL`
+    （按 `--host`/`--port` 推的本机地址，`--public-url` 在后面连不上时靠它进 ready）；
+    ③ 内嵌地址 = **探通的那个基地址** + 横幅里的 `RawQuery`（对外地址只对别的设备有效）。
+    另外 `pageOriginSet` 要把实例公布的 Origin 也列进去，否则网页端即时通道静默失效。
 
 ---
 
@@ -309,4 +317,3 @@ gnome-shell），这条链**从不读 `~/.bashrc`**；而 nvm / fnm / volta / as
 ⚠️ 打包成 deb/rpm/AppImage 都不改变这个结论（Flatpak/snap 反而更糟：沙箱里 PATH 固定、`$HOME` 也不是真实家目录）；
    决定因素只有"启动器进程自己的 PATH"。纯逻辑（PATH 合并、nvm 版本挑选、`env -0` 解析）刻意不加 build tag，
    在 Windows 上也能 `go test` 覆盖。
-

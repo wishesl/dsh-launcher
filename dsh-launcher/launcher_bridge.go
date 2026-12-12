@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -796,11 +797,15 @@ func (b *launcherBridge) hasPage(instanceID string) bool {
 	return ok
 }
 
-// pageOriginSet —— 本机已知的 DSH 网页地址集合（Origin 白名单）。网页端即时通道要能被
+// pageOriginSet —— 已知的 DSH 网页地址集合（Origin 白名单）。网页端即时通道要能被
 // 浏览器页面连上，而浏览器的 Origin 只能是 scheme://host:port 这种形状，所以这里把每个
 // 实例的服务地址换算出三种本机写法（127.0.0.1 / localhost / [::1]）。
 //
-// 只列本机：DSH 服务默认只监听 loopback；就算配置成对外监听，也不该让外部页面接进来。
+// 0.3.0 的远程访问（--host 局域网 IP / --public-url）之后，内嵌视图的页面 Origin 就是
+// 实例自己公布的那个地址，不再落在 loopback 三种写法里 —— 不认它的话，页面即时通道会
+// **静默失效**（主题仍走服务端写入，慢约 300ms，看起来像"偶尔不同步"）。页面能被放进门
+// 仍然要持有桥接 token（只注入给它自己的页面）+ 通过 self !== top 的内嵌门禁，
+// 所以把实例自己的 Origin 加进来不降低门槛。
 func (a *App) pageOriginSet() map[string]bool {
 	origins := map[string]bool{}
 	if a == nil || a.store == nil {
@@ -810,6 +815,10 @@ func (a *App) pageOriginSet() map[string]bool {
 		raw, ok := instanceServiceURL(&inst)
 		if !ok {
 			continue
+		}
+		// 实例自己公布的地址（含端口 / 域名，可能是局域网 IP 或反代域名）。
+		if origin := originOfURL(raw); origin != "" {
+			origins[origin] = true
 		}
 		scheme, rest := "http", raw
 		if i := strings.Index(raw, "://"); i >= 0 {
@@ -827,6 +836,18 @@ func (a *App) pageOriginSet() map[string]bool {
 		}
 	}
 	return origins
+}
+
+// originOfURL 把 http(s) URL 收敛成 Origin 的形状（scheme://host[:port]），失败返回 ""。
+func originOfURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme + "://" + u.Host)
 }
 
 // ---------------------------------------------------------------------------

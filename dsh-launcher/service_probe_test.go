@@ -19,6 +19,11 @@ func TestInstanceServiceURL(t *testing.T) {
 		{"--port=3090", "", "--port=3090", "http://127.0.0.1:3090", true},
 		{"--port 0 auto → unknown", "", "--port 0", "", false},
 		{"runtime URL wins", "http://127.0.0.1:49123", "--port 0", "http://127.0.0.1:49123", true},
+		// 远程访问：绑到局域网 IP 后 127.0.0.1 不再监听，推导必须跟着 --host 走。
+		{"--host 局域网 IP", "", "--host 192.168.1.20 --port 3080", "http://192.168.1.20:3080", true},
+		{"--host=localhost", "", "--host=localhost", "http://localhost:3080", true},
+		{"通配 --host 不可连接 → 回环", "", "--host 0.0.0.0 --port 3090", "http://127.0.0.1:3090", true},
+		{"IPv6 字面量要带方括号", "", "--host ::1 --port 3081", "http://[::1]:3081", true},
 	}
 	for _, c := range cases {
 		inst := &Instance{WebUrl: c.webURL, ExtraArgs: c.extraArgs}
