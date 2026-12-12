@@ -106,6 +106,10 @@ export function GetUpdateSettings() {
   return window['go']['main']['App']['GetUpdateSettings']();
 }
 
+export function GetWorkDir() {
+  return window['go']['main']['App']['GetWorkDir']();
+}
+
 export function HideToTray() {
   return window['go']['main']['App']['HideToTray']();
 }
@@ -248,6 +252,10 @@ export function SetUIWidths(arg1) {
 
 export function SetUpdateSettings(arg1) {
   return window['go']['main']['App']['SetUpdateSettings'](arg1);
+}
+
+export function SetWorkDir(arg1) {
+  return window['go']['main']['App']['SetWorkDir'](arg1);
 }
 
 export function SortInstances() {

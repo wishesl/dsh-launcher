@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 )
 
@@ -28,6 +30,10 @@ type settings struct {
 	// 可拖拽栏宽（0 = 未设置，前端回落到默认值 204 / 440）。
 	SidebarWidth int `json:"sidebarWidth"`
 	LogWidth     int `json:"logWidth"`
+
+	// 工作目录：新建实例时「启动目录」留空的根目录。实际工作目录 = <WorkDir>/<版本号>。
+	// 空 = 用默认（用户主目录下的 dsh_versions）。
+	WorkDir string `json:"workDir"`
 
 	// 启动器主题偏好（light | dark | system，空 = 用户没表态 → 跟随系统）。
 	// 权威值仍然是 DSH 的 ui-theme：用户在启动器里切主题、或插件把 ui-theme 推回来时，
@@ -147,6 +153,14 @@ func (s *settingsStore) setUIWidths(sidebar, log int) {
 	s.mu.Unlock()
 }
 
+// setWorkDir persists the root used for auto-created per-version instance directories.
+func (s *settingsStore) setWorkDir(dir string) {
+	s.mu.Lock()
+	s.data.WorkDir = dir
+	s.saveLocked()
+	s.mu.Unlock()
+}
+
 // setTheme persists the last known theme preference, so the next launch can paint
 // the native window background before the frontend boots (see startup_theme.go).
 func (s *settingsStore) setTheme(preference string) {
@@ -235,4 +249,91 @@ func (a *App) SetUIWidths(w UIWidths) error {
 		a.settings.setUIWidths(w.Sidebar, w.Log)
 	}
 	return nil
+}
+
+// ---- 工作目录（启动目录留空时的根）----
+
+// autoWorkDirName 是默认工作目录的末级名字：未显式设置时用 <用户主目录>/dsh_versions。
+const autoWorkDirName = "dsh_versions"
+
+// defaultWorkDir returns the fallback root used when the user has not picked one.
+// 取不到用户主目录时返回 ""，调用方据此给出明确的设置提示（不静默写到当前目录）。
+func defaultWorkDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, autoWorkDirName)
+}
+
+// WorkDirInfo is what the settings panel shows: the user's raw value plus the
+// root that is actually in effect (default applied when Path is empty).
+type WorkDirInfo struct {
+	Path      string `json:"path"`
+	Effective string `json:"effective"`
+}
+
+// effectiveWorkDir 返回当前生效的工作目录根（用户值优先，空则用默认）。
+func (a *App) effectiveWorkDir() string {
+	if a.settings != nil {
+		if p := strings.TrimSpace(a.settings.get().WorkDir); p != "" {
+			return filepath.Clean(p)
+		}
+	}
+	return defaultWorkDir()
+}
+
+// GetWorkDir returns the configured work root and the value actually in effect.
+func (a *App) GetWorkDir() WorkDirInfo {
+	info := WorkDirInfo{Effective: a.effectiveWorkDir()}
+	if a.settings != nil {
+		info.Path = strings.TrimSpace(a.settings.get().WorkDir)
+	}
+	return info
+}
+
+// SetWorkDir persists the work root. Empty resets to the default. A non-empty
+// value must be absolute and is created eagerly so the instance form fails
+// early (rather than at first launch) when the folder is not usable.
+func (a *App) SetWorkDir(dir string) error {
+	p := strings.TrimSpace(dir)
+	if p != "" {
+		if !filepath.IsAbs(p) {
+			return fmt.Errorf("工作目录必须是绝对路径: %s", p)
+		}
+		p = filepath.Clean(p)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			return fmt.Errorf("无法创建工作目录 %s: %w", p, err)
+		}
+	}
+	if a.settings != nil {
+		a.settings.setWorkDir(p)
+	}
+	return nil
+}
+
+// autoVersionDirName 把版本号变成安全的目录名。正常版本号（x.y.z[-pre]）原样保留；
+// 手填的怪字符换成下划线，避免拼出目录穿越或 Windows 非法路径。
+var autoVersionDirUnsafe = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]+`)
+
+func autoVersionDirName(version string) string {
+	v := strings.TrimSpace(version)
+	if v == "" {
+		v = "latest"
+	}
+	v = autoVersionDirUnsafe.ReplaceAllString(v, "_")
+	v = strings.Trim(v, " .")
+	if v == "" || v == "." || v == ".." {
+		v = "latest"
+	}
+	return v
+}
+
+// autoInstanceDir returns <workDir>/<version> — the directory auto-created when
+// the user leaves the instance's 启动目录 empty.
+func autoInstanceDir(workDir, version string) string {
+	if strings.TrimSpace(workDir) == "" {
+		return ""
+	}
+	return filepath.Join(workDir, autoVersionDirName(version))
 }

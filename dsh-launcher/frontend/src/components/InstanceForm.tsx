@@ -99,10 +99,31 @@ const DEFAULT_SOURCE_INIT = 'pnpm install';
 const DEFAULT_SOURCE_BUILD = 'pnpm run build';
 const DEFAULT_SOURCE_START = 'pnpm dsh web';
 
+/** 版本号 → 目录名（与后端 autoVersionDirName 保持一致，仅用于表单预览）。 */
+function versionDirName(version: string): string {
+  const v = version.trim() || 'latest';
+  const safe = v.replace(/[\x00-\x1f\\/:*?"<>|]+/g, '_').replace(/^[ .]+|[ .]+$/g, '');
+  return safe && safe !== '.' && safe !== '..' ? safe : 'latest';
+}
+
+/** 预览用路径拼接：按根目录的写法选分隔符，真正落盘由后端 filepath.Join 决定。 */
+function joinPathPreview(root: string, leaf: string): string {
+  const sep = root.includes('\\') ? '\\' : '/';
+  return root.replace(/[\\/]+$/, '') + sep + leaf;
+}
+
 export default function InstanceForm({ registry, bestFit, editing, onClose, onSaved }: Props) {
-  const [form, setForm] = useState<Instance>(() =>
-    editing ? { ...DEFAULT_INSTANCE(), ...editing } : DEFAULT_INSTANCE()
-  );
+  const [form, setForm] = useState<Instance>(() => {
+    if (!editing) return DEFAULT_INSTANCE();
+    const next = { ...DEFAULT_INSTANCE(), ...editing };
+    // 自动目录的实例不把具体路径灌回输入框：输入框留空 = 继续自动
+    // （保存时后端按当前「工作目录 + 版本号」重新计算）。
+    if (editing.autoDir) {
+      next.directory = '';
+      next.localVersion = '';
+    }
+    return next;
+  });
   // 实例类型：版本启动（现有行为） / 源码启动（目录内源码 + 自定义命令）。
   const [sourceMode, setSourceMode] = useState<boolean>(editing ? !!editing.source : false);
   const [versionMode, setVersionMode] = useState<'latest' | 'spec'>(
@@ -129,6 +150,8 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
   const [publicUrl, setPublicUrl] = useState<string>(() => parseRemoteArgs(editing?.extraArgs ?? '').publicUrl);
   const [trustedHost, setTrustedHost] = useState<string>(() => parseRemoteArgs(editing?.extraArgs ?? '').trustedHost);
   const [localAddrs, setLocalAddrs] = useState<LocalAddress[]>([]);
+  // 设置里生效的工作目录：只用于"启动目录留空"时的自动目录预览。
+  const [workRoot, setWorkRoot] = useState('');
   const dirInputRef = useRef<HTMLInputElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
 
@@ -191,6 +214,21 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
       })
       .catch(() => {
         // 枚举失败就当没有候选：下拉里仍有「手动输入」，不影响保存。
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .getWorkDir()
+      .then((w) => {
+        if (alive) setWorkRoot(w.effective);
+      })
+      .catch(() => {
+        // 取不到就只显示"…"，不影响保存（后端仍会按设置解析）。
       });
     return () => {
       alive = false;
@@ -273,6 +311,10 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
   const rawVersion = sourceMode ? '' : versionMode === 'latest' ? 'latest' : form.version.trim();
   const chosenVersion = rawVersion === 'latest' ? registry?.latest || 'latest' : rawVersion;
   const offBestFit = !!bestFit && !!chosenVersion && chosenVersion !== bestFit;
+  // 启动目录留空时的实际目录：<工作目录>/<版本号>。latest 就用字面量 latest
+  // （后端在保存时也不会为了解析 latest 去发网络请求）。
+  const autoVersion = versionMode === 'latest' ? 'latest' : form.version.trim() || 'latest';
+  const autoDirPreview = !sourceMode && workRoot ? joinPathPreview(workRoot, versionDirName(autoVersion)) : '';
 
   // 远程访问区块只对 0.3.0+ 显示。这是**表单可见性**，不是功能门控 ——
   // 功能到底可用不可用仍然只由右栏「兼容性」的实时探测决定（见 AGENTS.md 第 9 节）。
@@ -332,8 +374,8 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
         : '…';
 
   const save = async () => {
-    if (!form.directory.trim()) {
-      setError('请选择启动目录');
+    if (sourceMode && !form.directory.trim()) {
+      setError('源码启动必须选择源码目录');
       return;
     }
     if (!sourceMode && versionInvalid) {
@@ -357,7 +399,10 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
     setError(null);
     setSaving(true);
     try {
-      const payload: Instance = { ...form, source: sourceMode };
+      // 启动目录留空 = 自动模式（后端在「设置 → 工作目录」下按版本号建目录）。
+      const autoDir = !sourceMode && !form.directory.trim();
+      const payload: Instance = { ...form, source: sourceMode, autoDir };
+      if (autoDir) payload.directory = '';
       if (sourceMode) {
         // 源码模式不使用版本号；三命令留空时回退到默认值。
         payload.version = 'latest';
@@ -443,8 +488,16 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
               <input
                 ref={dirInputRef}
                 value={form.directory}
-                onChange={(e) => set({ directory: e.target.value })}
-                placeholder="选择/输入 DSH 启动目录，如 D:\Users\<用户名>\Desktop"
+                onChange={(e) => {
+                  const value = e.target.value;
+                  // 清空 = 切回自动目录：旧的本地副本信息不再对应当前目录，一并清掉。
+                  set(value.trim() ? { directory: value } : { directory: value, localVersion: '' });
+                }}
+                placeholder={
+                  sourceMode
+                    ? '选择/输入 DSH 源码目录'
+                    : '留空 = 自动创建（工作目录/版本号），或选择固定目录'
+                }
               />
               <button type="button" className="btn btn-ghost" onClick={pickDir}>浏览…</button>
             </div>
@@ -467,8 +520,24 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
                     <button type="button" className="link-btn" onClick={detectLocal}>检测</button>
                   </span>
                 )
+              ) : !sourceMode ? (
+                <span>
+                  未指定启动目录：将自动使用 <code className="mono">{autoDirPreview || '…'}</code>
+                  （工作目录可在「设置 → 工作目录」里修改）
+                </span>
               ) : null}
             </div>
+            {!sourceMode && form.directory.trim() && (
+              <div className="field-hint">
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => set({ directory: '', localVersion: '' })}
+                >
+                  清空并改用自动目录
+                </button>
+              </div>
+            )}
             {/* #9: existence warning */}
             {form.directory.trim() && dirExists === false && (
               <div className="field-warn">
@@ -838,4 +907,3 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
     </div>
   );
 }
-

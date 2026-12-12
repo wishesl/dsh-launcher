@@ -228,6 +228,7 @@ export namespace main {
 	    id: string;
 	    name: string;
 	    directory: string;
+	    autoDir: boolean;
 	    version: string;
 	    localVersion: string;
 	    extraArgs: string;
@@ -253,6 +254,7 @@ export namespace main {
 	        this.id = source["id"];
 	        this.name = source["name"];
 	        this.directory = source["directory"];
+	        this.autoDir = source["autoDir"];
 	        this.version = source["version"];
 	        this.localVersion = source["localVersion"];
 	        this.extraArgs = source["extraArgs"];
@@ -706,6 +708,20 @@ export namespace main {
 	        this.includePrerelease = source["includePrerelease"];
 	        this.skippedVersion = source["skippedVersion"];
 	        this.sourceRepo = source["sourceRepo"];
+	    }
+	}
+	export class WorkDirInfo {
+	    path: string;
+	    effective: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorkDirInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.effective = source["effective"];
 	    }
 	}
 

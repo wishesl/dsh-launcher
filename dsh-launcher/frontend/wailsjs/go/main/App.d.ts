@@ -54,6 +54,8 @@ export function GetUIWidths():Promise<main.UIWidths>;
 
 export function GetUpdateSettings():Promise<main.UpdateSettings>;
 
+export function GetWorkDir():Promise<main.WorkDirInfo>;
+
 export function HideToTray():Promise<void>;
 
 export function ImportShareCode(arg1:string,arg2:Array<string>):Promise<main.ShareImportResult>;
@@ -125,6 +127,8 @@ export function SetThemePreference(arg1:string):Promise<void>;
 export function SetUIWidths(arg1:main.UIWidths):Promise<void>;
 
 export function SetUpdateSettings(arg1:main.UpdateSettings):Promise<void>;
+
+export function SetWorkDir(arg1:string):Promise<void>;
 
 export function SortInstances():Promise<void>;
 

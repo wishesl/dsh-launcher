@@ -319,9 +319,6 @@ func (a *App) SaveInstance(inst Instance) ([]Instance, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if inst.Name == "" {
-		inst.Name = filepath.Base(inst.Directory)
-	}
 	if inst.Version == "" {
 		inst.Version = "latest"
 	}
@@ -338,10 +335,39 @@ func (a *App) SaveInstance(inst Instance) ([]Instance, error) {
 		inst.BuildCmd = effectiveSourceCmd(inst.BuildCmd, defaultSourceBuildCmd)
 		inst.StartCmd = effectiveSourceCmd(inst.StartCmd, defaultSourceStartCmd)
 	}
+	// 启动目录留空 = 自动模式：在「设置 → 工作目录」下按版本号建目录。
+	// 明确填了目录的老实例走原路径，两种模式共存。
+	if inst.Source {
+		// 源码启动需要真实源码目录，自动建一个空目录没有意义。
+		if strings.TrimSpace(inst.Directory) == "" {
+			return nil, fmt.Errorf("源码启动必须填写源码目录")
+		}
+		inst.Directory = filepath.Clean(strings.TrimSpace(inst.Directory))
+		inst.AutoDir = false
+	} else if inst.AutoDir || strings.TrimSpace(inst.Directory) == "" {
+		dir := autoInstanceDir(a.effectiveWorkDir(), inst.Version)
+		if dir == "" {
+			return nil, fmt.Errorf("未设置工作目录，且无法确定用户主目录；请先在「设置 → 工作目录」里填写")
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("创建自动工作目录失败: %w", err)
+		}
+		inst.Directory = dir
+		inst.AutoDir = true
+	} else {
+		inst.Directory = filepath.Clean(strings.TrimSpace(inst.Directory))
+		inst.AutoDir = false
+	}
+	if inst.Name == "" {
+		inst.Name = filepath.Base(inst.Directory)
+	}
 	if inst.CreatedAt.IsZero() {
 		inst.CreatedAt = time.Now()
 	}
-	if inst.LocalVersion == "" {
+	if inst.AutoDir {
+		// 自动目录可能因版本号变化而换了位置：以目录里的真实副本为准，避免留着旧值。
+		inst.LocalVersion = detectLocalVersion(inst.Directory)
+	} else if inst.LocalVersion == "" {
 		inst.LocalVersion = detectLocalVersion(inst.Directory)
 	}
 
@@ -350,6 +376,7 @@ func (a *App) SaveInstance(inst Instance) ([]Instance, error) {
 		// keep runtime fields, copy edited fields
 		existing.Name = inst.Name
 		existing.Directory = inst.Directory
+		existing.AutoDir = inst.AutoDir
 		existing.Version = inst.Version
 		existing.LocalVersion = inst.LocalVersion
 		existing.ExtraArgs = inst.ExtraArgs
@@ -415,7 +442,7 @@ func (a *App) SelectDirectory() (string, error) {
 		return "", nil
 	}
 	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "选择 DSH 启动目录",
+		Title: "选择 DSH 目录（启动目录 / 工作目录）",
 	})
 }
 

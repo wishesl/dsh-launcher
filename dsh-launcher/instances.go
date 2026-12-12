@@ -12,15 +12,19 @@ import (
 
 // Instance represents one launcher entry: a directory + a DSH version.
 type Instance struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	Directory    string    `json:"directory"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Directory string `json:"directory"`
+	// AutoDir = true 表示这个工作目录是启动器按「设置 → 工作目录 + 版本号」自动建的
+	// （用户创建实例时没指定启动目录）。编辑实例时它会跟随版本号 / 工作目录重新计算；
+	// 明确填了启动目录的老实例保持 AutoDir=false，两者共存。
+	AutoDir      bool      `json:"autoDir"`
 	Version      string    `json:"version"`      // "latest" or an exact version
 	LocalVersion string    `json:"localVersion"` // detected in dir, informational
 	ExtraArgs    string    `json:"extraArgs"`    // optional extra CLI args after "web"
 	PkgMgr       string    `json:"pkgMgr"`       // "local" (recommended), "pnpm" or "npx"
 	AutoStart    bool      `json:"autoStart"`
-	SelfRestart  bool      `json:"selfRestart"`  // [已废弃/仅迁移读写] 自管理重启（dsh-restart）现由内置插件 dsh-launcher-plugin 随安装自动挂载，与本字段无关
+	SelfRestart  bool      `json:"selfRestart"` // [已废弃/仅迁移读写] 自管理重启（dsh-restart）现由内置插件 dsh-launcher-plugin 随安装自动挂载，与本字段无关
 	CreatedAt    time.Time `json:"createdAt"`
 
 	// 源码启动 (Source=true): 不用 npm 版本，直接运行目录内的 DSH 源码。

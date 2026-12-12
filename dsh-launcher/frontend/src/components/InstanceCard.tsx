@@ -145,7 +145,7 @@ export default function InstanceCard({
   // 第二行被隐藏时（见下方 metaHidden），启动版本与自启状态就只有这里能看到了。
   const metaTip = [
     instance.name,
-    `目录：${instance.directory}`,
+    `目录：${instance.directory}${instance.autoDir ? '（自动生成：工作目录 / 版本号）' : ''}`,
     !isSource ? `启动版本：${instance.version}` : null,
     instance.localVersion ? `本地副本：${instance.localVersion}${outdated ? '（有新版）' : ''}` : '本地无副本',
     `自启：${instance.autoStart ? '开' : '关'}`,

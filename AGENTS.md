@@ -329,3 +329,35 @@ gnome-shell），这条链**从不读 `~/.bashrc`**；而 nvm / fnm / volta / as
 ⚠️ 打包成 deb/rpm/AppImage 都不改变这个结论（Flatpak/snap 反而更糟：沙箱里 PATH 固定、`$HOME` 也不是真实家目录）；
    决定因素只有"启动器进程自己的 PATH"。纯逻辑（PATH 合并、nvm 版本挑选、`env -0` 解析）刻意不加 build tag，
    在 Windows 上也能 `go test` 覆盖。
+
+---
+
+## 11. 启动目录可以留空 —— 自动版本目录
+
+实例的「启动目录」现在**可以留空**（`Instance.AutoDir=true`）：后端按
+`<设置 → 工作目录>/<版本号>` 创建并保存成具体路径；工作目录留空时默认是
+`<用户主目录>/dsh_versions`（所以默认会得到 `dsh_versions/0.3.0-rc.1`）。
+明确填了目录的老实例 `AutoDir=false`，行为完全不变，两种模式共存。
+
+- 解析集中在 `settings.go` 的 `autoInstanceDir` / `autoVersionDirName`（版本号里的路径分隔符与 Windows
+  非法字符一律换成 `_`，防止手填版本号拼出目录穿越）；`SaveInstance` 建目录，`LaunchInstance` 对
+  `AutoDir` 实例再补建一次（目录被手动删掉也能启动）。
+- 表单（`InstanceForm`）用"输入框为空 = 自动"这一条判据，不另加开关；编辑自动实例时输入框保持为空，
+  下方实时预览最终目录。输入框有值就是旧模式；卡片 tooltip 会标「自动生成」。
+- 源码启动必须给真实源码目录，不能自动建。
+- 改「设置 → 工作目录」不会主动搬移已创建的实例；自动实例在**下次保存**时按当前工作目录重算路径
+  （旧目录保留，不自动删除）。`SetWorkDir` 会先 MkdirAll 验证路径可用，相对路径直接拒绝。
+
+---
+
+## 12. 重启 DSH 不卸载内嵌页面 —— 让页面自己重连
+
+内嵌视图加载的是带 token 的 DSH 页面。DSH 重启时进程状态会短暂离开 `ready|running`，
+**不能**因此清空 `embedUrl` 或卸载 iframe：那一页本身会重连。`App.tsx` 的规则：
+
+- `embedHeldId` 粘住最后一次真正运行的实例；`embedInstance = dshLive ?? (embedMode ? held : null)`。
+  只有退出内嵌视图或实例被删除才清 URL。
+- 拿到"同一 origin、只是 token 变了"的新地址时**保持 iframe 不动**（换 src 会把正在重连的页面再加载一次）；
+  只有 host / port 变了才换 src。
+- 手动「刷新界面」会先向后端取一次最新 token 再重载（重启后旧 token 可能已失效）。
+- `restartDsh` 仍走 stop→launch；空窗期只影响状态徽标，不影响 iframe。

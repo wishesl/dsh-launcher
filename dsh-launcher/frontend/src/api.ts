@@ -20,6 +20,7 @@ import {
   GetLauncherVersion,
   GetLayout,
   GetUIWidths,
+  GetWorkDir,
   GetMarketSettings,
   GetNotifySettings,
   GetProxySettings,
@@ -59,6 +60,7 @@ import {
   SetThemePreference,
   SetUpdateSettings,
   SetUIWidths,
+  SetWorkDir,
   StopInstance,
   TogglePlugin,
   UninstallPlugin,
@@ -98,6 +100,7 @@ import type {
   UpdateCheckResult,
   UpdateSettings,
   UpdateStatusEvent,
+  WorkDirInfo,
 } from './types';
 
 // Typed wrappers around the Wails-generated bindings, plus event wiring.
@@ -169,6 +172,9 @@ export const api = {
   // 三栏可拖拽宽度（落盘在 settings.json，松手时才写）
   getUIWidths: (): Promise<UIWidths> => GetUIWidths() as any,
   setUIWidths: (w: UIWidths): Promise<void> => SetUIWidths(w as any),
+  // 工作目录：新建实例时「启动目录」留空的根（实际工作目录 = <工作目录>/<版本号>）。
+  getWorkDir: (): Promise<WorkDirInfo> => GetWorkDir() as any,
+  setWorkDir: (dir: string): Promise<void> => SetWorkDir(dir),
   // 内嵌 DSH 视图用：带 token 的地址（后端从实例启动日志解析，每次启动都不同）
   getEmbedURL: (instanceId: string): Promise<string> => GetEmbedURL(instanceId),
 

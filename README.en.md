@@ -92,8 +92,10 @@ whether things work is always decided by the live probing above, and installing 
 2. **Get the app**: download the package for your platform directly from [Releases](https://github.com/wishesl/dsh-launcher/releases)
    (Windows `dsh-launcher-windows-amd64.exe` / macOS `dsh-launcher-darwin-*.zip` / Linux `dsh-launcher-linux-amd64.tar.gz`, no installation required);
    or clone the repository and build it yourself with `cd dsh-launcher && wails build`.
-3. **Add an instance**: left sidebar "Instances" → "+ Add Instance" → choose the DSH launch directory (e.g. your project directory) →
-   pick a version ("Latest" or a specific one) → set the launch mode to **Local copy** (officially recommended; agents can read the real source) → Save.
+3. **Add an instance**: left sidebar "Instances" → "+ Add Instance" → the launch directory **can be left empty**
+   (the launcher then creates a per-version folder under "Settings → Work directory", e.g. `dsh_versions/0.3.0-rc.1` by default);
+   or pick a project directory as before → pick a version ("Latest" or a specific one) → set the launch mode to
+   **Local copy** (officially recommended; agents can read the real source) → Save.
 4. **Start and open**: click "Start" on a card; the run-log panel on the right opens automatically and streams in real time. When
    "DSH ready · name · address" appears at the top, click it to open the DSH web UI in your browser (the card's URL is also clickable to copy).
 5. **Install to directory**: if the instance reports "local copy not installed", click "Install to directory" on the card first to really install that version into
@@ -104,6 +106,7 @@ whether things work is always decided by the live probing above, and installing 
    The same bridge also makes the launcher follow the DSH light/dark theme, and "Settings → Theme" can push a choice back into DSH (no per-instance switch needed).
 7. **Open DSH in the built-in view** (optional): monitor icon in the top bar → the lower half becomes the DSH UI; press `Esc` or the top-bar "Exit" to return.
 8. **Stop / restart**: the card's "Stop" ends the process; the ↻ button at the top restarts the current instance in one click.
+   The embedded DSH page is not closed while DSH restarts — it reconnects by itself.
 9. **Daily habits**: clicking ✕ minimizes to the tray by default (DSH keeps running in the background); use the tray icon to bring it back or quit;
    individual instance cards can enable "auto start" so they are launched when the launcher opens.
 
@@ -128,6 +131,9 @@ What the launcher adds:
 - **Instance management**: each instance binds a directory and a version; card-based list with status indicators
   (starting / running / ready / stopped / crashed), supporting Start / Stop / Delete / Open Web.
   Cards support **drag reordering** (↑/↓ keys do the same), with the order persisted and the tray menu kept in sync.
+- **Automatic version directory**: the launch directory may be left empty — the launcher creates a version-named
+  folder under "Settings → Work directory" (default `~/dsh_versions`), one working directory per version.
+  Existing instances with an explicit directory are unaffected; both modes coexist.
 - **Version queries**: shows the `latest`, `next` dist-tags, the full version history, and release times; marks the **best-fit version**;
   the actual local version is probed by reading `目录/node_modules/@deepseek-ai/dsh/package.json`.
   Version sources: **official registry first, npmmirror as fallback**.

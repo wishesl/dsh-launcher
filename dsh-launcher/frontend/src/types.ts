@@ -15,6 +15,9 @@ export interface Instance {
   id: string;
   name: string;
   directory: string;
+  /** 工作目录由启动器按「设置 → 工作目录 + 版本号」自动创建（创建时没指定启动目录）。
+   *  编辑时会跟随版本号重新计算；明确填了目录的老实例为 false，两种模式共存。 */
+  autoDir?: boolean;
   version: string;      // "latest" or an exact version
   localVersion: string; // detected in dir, informational
   extraArgs: string;    // optional extra CLI args after "web"
@@ -191,6 +194,12 @@ export type LayoutMode = '' | 'mac' | 'win';
 export interface UIWidths {
   sidebar: number;
   log: number;
+}
+
+/** 设置 → 工作目录：path 是用户填的值（空 = 用默认），effective 是实际生效的根。 */
+export interface WorkDirInfo {
+  path: string;
+  effective: string;
 }
 
 export interface MarketLogEvent {

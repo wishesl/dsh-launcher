@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errMsg } from '../api';
 import type { ThemePreference } from '../theme';
-import type { EnvReport, LayoutMode, MarketSettings, NotifySettings, ToolStatus } from '../types';
+import type {
+  EnvReport,
+  LayoutMode,
+  MarketSettings,
+  NotifySettings,
+  ToolStatus,
+  WorkDirInfo,
+} from '../types';
 import Switch from './Switch';
 
 interface Props {
@@ -64,6 +71,10 @@ export default function SettingsView({
   const [savingMarket, setSavingMarket] = useState(false);
   const [proxy, setProxy] = useState('');
   const [savingProxy, setSavingProxy] = useState(false);
+  // 工作目录：新建实例时「启动目录」留空的根（实际目录 = 工作目录 / 版本号）。
+  const [workDir, setWorkDir] = useState<WorkDirInfo | null>(null);
+  const [workDirInput, setWorkDirInput] = useState('');
+  const [savingWorkDir, setSavingWorkDir] = useState(false);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(layout);
   const [savingLayout, setSavingLayout] = useState(false);
   const [savingTheme, setSavingTheme] = useState(false);
@@ -104,6 +115,16 @@ export default function SettingsView({
 
   useEffect(() => {
     api.getProxy().then((p) => setProxy(p.proxy)).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    api
+      .getWorkDir()
+      .then((w) => {
+        setWorkDir(w);
+        setWorkDirInput(w.path);
+      })
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -152,6 +173,30 @@ export default function SettingsView({
       showToast('保存失败: ' + errMsg(e), 'error');
     } finally {
       setSavingProxy(false);
+    }
+  };
+
+  const pickWorkDir = async () => {
+    try {
+      const dir = await api.selectDirectory();
+      if (dir) setWorkDirInput(dir);
+    } catch (e) {
+      showToast('选择目录失败: ' + errMsg(e), 'error');
+    }
+  };
+
+  const saveWorkDir = async () => {
+    setSavingWorkDir(true);
+    try {
+      await api.setWorkDir(workDirInput.trim());
+      const w = await api.getWorkDir();
+      setWorkDir(w);
+      setWorkDirInput(w.path);
+      showToast('工作目录已保存');
+    } catch (e) {
+      showToast('保存失败: ' + errMsg(e), 'error');
+    } finally {
+      setSavingWorkDir(false);
     }
   };
 
@@ -270,6 +315,36 @@ export default function SettingsView({
           </button>
         </div>
         <p className="desc">安装目标 profile：<b className="mono">{market?.profile || 'web'}</b>（所有实例共用）</p>
+      </div>
+
+      <div className="settings-section">
+        <h3>工作目录</h3>
+        <p className="desc">
+          新建实例时「启动目录」可以留空：启动器会在工作目录下按版本号自动创建子目录，
+          作为该实例的启动目录。默认工作目录是用户主目录下的{' '}
+          <code className="mono">dsh_versions</code>，因此会得到{' '}
+          <code className="mono">dsh_versions/0.3.0-rc.1</code> 这样的目录。
+          明确填了启动目录的旧实例不受影响；改这里不会搬移已创建的实例，
+          自动实例在下次保存时会按当前工作目录重算目录（旧目录保留）。
+        </p>
+        <div className="row">
+          <input
+            type="text"
+            value={workDirInput}
+            onChange={(e) => setWorkDirInput(e.target.value)}
+            placeholder={`留空使用默认：${workDir?.effective || '用户主目录/dsh_versions'}`}
+          />
+          <button className="btn btn-ghost" onClick={pickWorkDir} disabled={savingWorkDir}>
+            浏览…
+          </button>
+          <button className="btn btn-accent" onClick={saveWorkDir} disabled={savingWorkDir}>
+            {savingWorkDir ? '保存中…' : '保存'}
+          </button>
+        </div>
+        <p className="desc">
+          当前生效：<b className="mono">{workDir?.effective || '—'}</b>
+          {workDir && !workDir.path ? '（默认）' : ''}
+        </p>
       </div>
 
       <div className="settings-section">

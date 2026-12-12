@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -350,6 +351,16 @@ func (a *App) LaunchInstance(id string) error {
 	inst.PID = 0
 	snapshot := *inst
 	a.mu.Unlock()
+
+	// 自动目录可能在保存后被手动删掉（或工作目录被清理）：启动前补建一次，
+	// 免得 dsh 在"目录不存在"上直接失败。固定目录保持原行为（由「安装到目录」创建）。
+	if snapshot.AutoDir && strings.TrimSpace(snapshot.Directory) != "" {
+		if err := os.MkdirAll(snapshot.Directory, 0o755); err != nil {
+			a.systemLog(snapshot.ID, 0, "创建自动工作目录失败: "+err.Error())
+			a.setStopped(snapshot.ID)
+			return fmt.Errorf("创建自动工作目录失败: %w", err)
+		}
+	}
 
 	// 桥接插件（dsh-launcher-plugin）：全局已装 + loopback 桥接就绪 → 本次启动
 	// 挂载插件并注入监督者环境（DSH_LAUNCHER=1 / DSH_INSTANCE_ID / DSH_LAUNCHER_EVENTS
