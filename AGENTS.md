@@ -281,10 +281,14 @@ cd dsh-launcher && wails build
    在 → ≤0.2.x 的三处补丁（`relaxEmbedAuthLegacy`）；不在且有 `webServer` → 0.3.0+ 的
    `relaxEmbedAuthWeb`（`webserver/request` 截住跨站 `GET /?token=` 直接渲染 index + 打随机标记头，
    `webserver/authorize` bail 时给 `browserPeer`）。两个监听器都必须 `prepend`：前者要抢在
-   `host-authentication-token`（它对 `/?token=` 处理完不调 `next`）之前，后者要抢在 `connection`
-   自己的 deny 之前。**Host/Origin 门照旧**，借 `connection.isTrustedRequest`（只把 `sec-fetch-site`
-   一项按放宽语义重判），陌生来源、陌生 Host 一律交回 DSH；**不要**再放行跨源白名单。
-   launch token 从公开事件 `webserver/entry-url` 取（上游 `tokenLoginUrl()` 同一条路），别去碰
+  `host-authentication-token`（它对 `/?token=` 处理完不调 `next`）之前，后者要抢在 `connection`
+  自己的 deny 之前。**Host/Origin 门照旧**，借 `connection.isTrustedRequest`（只把 `sec-fetch-site`
+  一项按放宽语义重判），陌生来源、陌生 Host 一律交回 DSH；**不要**再放行跨源白名单。
+  ⚠️ **0.3.0 的 `connection.admit` 没有消失**：exact 路由（典型是 dshmarket 的 `/dsh-market/*`）
+  不经过 `webserver/authorize`，而是直接调 `connection.admit`。放宽必须同时包 `admit`（插件 0.2.22+）：
+  命中原有内嵌判据时**先**发 `browserPeer`，不能先调原 `admit` —— 原 `admit` 的 Host/Origin 门看到
+  `sec-fetch-site: cross-site` 会直接 403，等它先判就永远轮不到放宽。陌生来源 / 陌生 Host 仍交回原判。
+  launch token 从公开事件 `webserver/entry-url` 取（上游 `tokenLoginUrl()` 同一条路），别去碰
    认证插件内部对象。能力结论必须是**行为探测**（真跑一遍 `WebServer.authorize` 的 bail 链）。
    证据与真机实测表见插件的 README「内嵌授权放宽」；回归测试是 harness 的七种形状 + 一条连真桥接的 Go test。
    ⚠️ **入口判据不能只看 `sec-fetch-site`**：Edge / WebView2 158+ 对跨站子帧导航会把整个

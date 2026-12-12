@@ -1299,8 +1299,8 @@ function relaxEmbedAuthLegacy(ctx) {
  *     `GET /?token=`），成功后 303 → `./` 并种一个 `SameSite=Strict` 的会话 cookie；
  *   - 所有 HTTP / WebSocket 准入统一走 `webserver/authorize` 这个 **bail** 事件
  *     （`WebServer.authorize()` 里的 `ctx.bail(...)`，第一个非空结论胜出）。
- * `connection` 上只剩 `browserPeer` 与 `connection.authentication` —— 旧补丁依赖的三处
- * （`browserAuth` / `authorizeIndex` / `requestRejection`）一个都不在了。
+ * `connection` 上还剩 `browserPeer`、`connection.authentication`，以及 exact 路由直接调用的
+ * `admit` —— 旧补丁依赖的三处（`browserAuth` / `authorizeIndex` / `requestRejection`）一个都不在了。
  *
  * 跨站 iframe 仍然拿不到那个 cookie（SameSite=Strict 在跨站请求里永远不发），所以这里等价地放宽两处：
  *   ① `webserver/request`（prepend）：跨站 iframe 的 `GET /?token=<有效 launch token>`
@@ -1457,6 +1457,28 @@ function probeEmbedAuthorize(webServer) {
 }
 
 /**
+ * **行为探测（exact 路由）**：dshmarket 的 `/dsh-market/*` 这类 exact 路由不经过
+ * `webserver/authorize`，而是直接调 `connection.admit`。包装后必须能对"内嵌文档自调自己"
+ * 的请求返回 peer，否则插件市场等页面仍会 401。
+ */
+function probeEmbedAdmit(conn) {
+	if (typeof conn?.admit !== "function") return true; // 宿主没有 exact 路由 / 没有 admit：不适用
+	const authority = EMBED_PROBE_AUTHORITY;
+	let admission;
+	try {
+		admission = conn.admit({
+			method: "POST",
+			headers: { host: authority, origin: `http://${authority}` },
+			url: `http://${authority}/dsh-market/probe`,
+			socket: {},
+		});
+	} catch {
+		return false;
+	}
+	return admission !== void 0 && !("rejection" in admission);
+}
+
+/**
  * **行为探测（index 入口）**：拿"内嵌 iframe 的真实头形状"走一遍入口判据 ——
  * 没有 `Sec-Fetch-*`、`Referer` 跨源（2026 的 Chromium 实测就是这个形状），
  * 再确认有效 token 能同时通过校验。判据退回 `sec-fetch-site` 单条件时这里必须判负。
@@ -1537,6 +1559,29 @@ function relaxEmbedAuthWeb(ctx) {
 		return;
 	}
 
+	// ③ exact 路由（dshmarket 的 /dsh-market/* 等）不走 webserver/authorize，直接调
+	//    connection.admit：同一个内嵌判据也要覆盖它，否则这些页面固定 401。
+	//    只放宽 401（没有会话 cookie）；Host/Origin 不信任的 403 原样透传。
+	if (typeof conn.admit === "function" && conn.__dshLauncherPluginAdmitPatched !== true) {
+		try {
+			const originalAdmit = conn.admit.bind(conn);
+			conn.admit = (request) => {
+				// 与 `webserver/authorize` 同一条判据：自己人（Host/Origin 门通过）直接发 peer，
+				// **先于**原 admit 的 Host/Origin 门 —— 跨站 iframe 的 `sec-fetch-site: cross-site`
+				// 会让原 admit 在认证之前就返回 403，等它先判就永远轮不到放宽。
+				// 陌生来源 / 陌生 Host 仍然交回原判（embedSourceAllowed 为 false）。
+				if (!embedSourceAllowed(conn, request)) return originalAdmit(request);
+				const livePeer = conn.browserPeer;
+				if (livePeer === void 0 || livePeer.signal?.aborted === true) return originalAdmit(request);
+				return { peer: livePeer };
+			};
+			conn.__dshLauncherPluginAdmitPatched = true;
+			ctx.logger.info("[dsh-launcher-plugin] embed: 已放宽 connection.admit（exact 路由 / 第三方插件）");
+		} catch (error) {
+			ctx.logger.warn(`[dsh-launcher-plugin] embed: 包装 connection.admit 失败：${error?.message ?? String(error)}`);
+		}
+	}
+
 	// ③ 结论。token 要在**所有插件装完**之后才取（`host-authentication-token` 的监听器得先在）；
 	//    取不到不是结论（可能只是还没装配），面板保持中性，等真实内嵌请求到了再判。
 	const settle = () => {
@@ -1564,6 +1609,15 @@ function relaxEmbedAuthWeb(ctx) {
 					"index 入口判据没命中内嵌形状（上游改了请求头？）：内嵌视图会 303 / 401"
 				);
 				ctx.logger.warn("[dsh-launcher-plugin] embed: index 入口探测未通过");
+				return;
+			}
+			if (!probeEmbedAdmit(conn)) {
+				setCapability(
+					"embedRelax",
+					false,
+					"DSH 的 exact 路由准入（connection.admit）没有采纳放宽：插件市场等页面会 401"
+				);
+				ctx.logger.warn("[dsh-launcher-plugin] embed: connection.admit 行为探测未通过");
 				return;
 			}
 			report();

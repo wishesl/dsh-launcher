@@ -32,6 +32,7 @@
 | 0.2.19 | **设置导航图标改用 0.2.2 的官方槽** `settings.section.icon`：0.2.2 把齿轮包进 `span.navIcon`，老认领 CSS `> svg` 藏不住 → 「logo + 齿轮」两个图标；老 DSH 仍回退 DOM 认领（选择器已放宽） | 本次 |
 | 0.2.20 | **修内嵌视图在 0.3.0-rc.1 上的「没有 connection 服务」**：认证整个搬进 `host-authentication-token`，准入改成 `webserver/authorize` bail 事件；放宽按形状分派，新增 `relaxEmbedAuthWeb`（见「内嵌授权放宽」） | 本次 |
 | 0.2.21 | **修内嵌视图「改了局域网地址后打不开」**：新 Chromium（Edge / WebView2 158+）对**跨站子帧导航**剥掉全部 `Sec-Fetch-*`，入口判据只认 `sec-fetch-site: cross-site` 于是永不命中 → 303 → 401（还带 `frame-ancestors 'none'`）→ 视图被拦；改为「有 Sec-Fetch 用 Sec-Fetch，没有就看 Referer 是否跨源」 | 本次 |
+| 0.2.22 | **修内嵌视图里的插件市场 401**：dshmarket 的 `/dsh-market/*` 是 exact 路由，不经过 `webserver/authorize`，直接调 `connection.admit`；0.3.0 的放宽只挂了 authorize，漏了这类路由。补 `connection.admit` 包装（只放宽 401，Host/Origin 403 原样透传） | 本次 |
 
 > 能力或行为变更**必须** bump `package.json` 版本（启动器用「内置 vs 已装」版本比对分诊，见文末开发须知）。
 
@@ -221,16 +222,22 @@ cookie 是 `SameSite=Strict`：跨站 iframe 里的请求**永远不带它**。�
 上游把浏览器认证整个搬进了 `dsh-host-authentication-token`：index 的 token 兑换在
 `webserver/request` 里（成功后 303 → `./` 并种 `SameSite=Strict` cookie），`/api` 与 WebSocket
 的准入统一走 `webserver/authorize` —— `WebServer.authorize()` 里的 `ctx.bail(...)`，**第一个
-非空结论胜出**。`connection` 上只剩 `browserPeer` 与 `connection.authentication`，旧的三处补丁
-一个都挂不上（症状：能力面板「该组合没有 connection 服务」，内嵌入口直接置灰）。
+非空结论胜出**。`connection` 上还剩 `browserPeer`、`connection.authentication`，以及 exact 路由
+直接调用的 `admit`；旧的 `browserAuth` / `authorizeIndex` / `requestRejection` 一个都挂不上
+（症状：能力面板「该组合没有 connection 服务」，内嵌入口直接置灰）。
 
-等价的两处放宽（都 `prepend`，必须排在 `connection` 自己的监听器之前）：
+等价的三处放宽（前两处 `prepend`，必须排在 `connection` 自己的监听器之前）：
 
 1. `webserver/request`：跨站 iframe 的 `GET /?token=<有效 launch token>` **不走 303+cookie**，
    而是摘掉 query、打一个本进程随机生成的标记头（`x-dsh-launcher-embed`），再走普通派发直接
    渲染 index。token 从哪来：问 `webserver/entry-url` 事件（上游 `tokenLoginUrl()` 也这么取）。
 2. `webserver/authorize`：带标记头的 index 请求、以及内嵌文档自己发的 `/api` / WebSocket
    （`Origin` 或 `Referer` 与请求 `Host` 同源）→ 发 `connection.browserPeer`。
+3. `connection.admit`（0.2.22+）：**exact 路由**（dshmarket 的 `/dsh-market/*` 等）注册在
+   `webServer` 上，不经过 `webserver/authorize`，而是直接调 `connection.admit`。同一个内嵌
+   判据也要包住 `admit`：只把 **401**（没有会话 cookie）换成 `browserPeer`；Host/Origin 不认识
+   的 **403 原样透传**。漏了这一层时，聊天 / `/api` 正常，但插件市场整块 401
+   （「插件目录加载失败，请稍后重试」）。
 
 两条纪律：**Host/Origin 门照旧**（借 `connection.isTrustedRequest`，只把 `sec-fetch-site`
 这一项按放宽语义重判）——陌生来源、陌生 Host（DNS rebinding 形状）一律交回 DSH 原判；

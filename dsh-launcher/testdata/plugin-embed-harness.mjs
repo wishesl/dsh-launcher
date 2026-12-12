@@ -191,6 +191,11 @@ function webserverShape({ broken = false, withPeer = true } = {}) {
 				return false;
 			}
 		},
+		// 0.3.0 的 HostConnectionService.admit：exact 路由（如 dshmarket）直接调它。
+		admit(request) {
+			if (!this.isTrustedRequest(request)) return { rejection: 403 };
+			return { rejection: 401 };
+		},
 	};
 	const webServer = {
 		getOrigin: () => `http://${EMBED_HOST}`,
@@ -419,6 +424,26 @@ if (mode === "fetch") {
 
 		// ④ 内嵌文档自己的 /api（Origin 与 Host 同源）。
 		allowRequest("内嵌文档的 /api", SAME_HOST_REQUEST);
+		// ④b exact 路由（dshmarket 的 /dsh-market/*）不走 authorize，直接调 admit：
+		//     同一内嵌判据要覆盖；陌生来源的 403 必须原样保留。
+		const exactRequest = {
+			method: "POST",
+			// 跨站 iframe 里的真实形状：sec-fetch-site=cross-site，但 Origin 与 Host 同源。
+			headers: { host: EMBED_HOST, origin: `http://${EMBED_HOST}`, "sec-fetch-site": "cross-site" },
+			url: `http://${EMBED_HOST}/dsh-market/entry-visibility`,
+			socket: {},
+		};
+		const exactAdmission = conn.admit(exactRequest);
+		if (exactAdmission?.peer === void 0) {
+			fail(`exact 路由（dshmarket）没被 connection.admit 放宽：${JSON.stringify(exactAdmission)}`);
+		}
+		const exactStranger = conn.admit({
+			...exactRequest,
+			headers: { host: EMBED_HOST, origin: "http://evil.invalid" },
+		});
+		if (exactStranger?.rejection !== 403) {
+			fail(`exact 路由的陌生来源必须保持 403，实际 ${JSON.stringify(exactStranger)}`);
+		}
 		// ⑤ WebSocket：只带 Origin、没有 sec-fetch-site。
 		allowRequest("内嵌文档的 WebSocket", {
 			method: "GET",
@@ -434,6 +459,7 @@ if (mode === "fetch") {
 		denyRequest("陌生来源", STRANGER_REQUEST);
 		denyRequest("陌生 Host（DNS rebinding 形状）", REBINDING_REQUEST);
 		expectLog("放宽成功", "已放宽浏览器会话校验");
+		expectLog("admit 放宽成功", "已放宽 connection.admit");
 	}
 } else if (mode !== "nopeer") {
 	expectPeer("内嵌文档自身请求（Origin 与 Host 同源）", SAME_HOST_REQUEST);
