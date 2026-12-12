@@ -363,6 +363,24 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class LocalAddress {
+	    ip: string;
+	    iface: string;
+	    kind: string;
+	    note: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LocalAddress(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ip = source["ip"];
+	        this.iface = source["iface"];
+	        this.kind = source["kind"];
+	        this.note = source["note"];
+	    }
+	}
 	export class MarketPlugin {
 	    name: string;
 	    owner: string;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, errMsg } from '../api';
-import type { DSHVersion, Instance, RegistryInfo } from '../types';
-import { isValidVersion } from '../util';
+import type { DSHVersion, Instance, LocalAddress, RegistryInfo } from '../types';
+import { isValidVersion, supportsRemoteVersion } from '../util';
 import Switch from './Switch';
 
 interface Props {
@@ -29,6 +29,70 @@ const DEFAULT_INSTANCE = (): Instance => ({
 });
 
 const CUSTOM_OPTION = '__custom__';
+const CUSTOM_HOST = '__custom_host__';
+
+// ---------------------------------------------------------------------------
+// 远程访问（DSH 0.3.0+ 的跨设备登录）：`--host` / `--public-url` / `--trusted-host`
+//
+// 这三个 flag 由「远程访问」区块管理：编辑实例时从 extraArgs 里解析出来，保存时
+// 重新拼回去。写法和 --no-open 完全一致（见 save 里的用户参数剥离），否则会出现
+// "表单里改了、extraArgs 里还留着旧值"的双写。
+// ---------------------------------------------------------------------------
+type RemoteMode = 'off' | 'lan' | 'public';
+
+const REMOTE_FLAGS = ['--host', '--public-url', '--trusted-host'] as const;
+
+/** 从参数串里读一个 flag（`--flag v` 与 `--flag=v` 都认）。 */
+function readArg(tokens: string[], flag: string): string {
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token === flag) return (tokens[i + 1] ?? '').replace(/^["']|["']$/g, '');
+    if (token.startsWith(`${flag}=`)) return token.slice(flag.length + 1).replace(/^["']|["']$/g, '');
+  }
+  return '';
+}
+
+/** 把本区块管理的三个 flag（含值）从参数串里剥掉，其余原样保留。 */
+function stripRemoteArgs(args: string): string {
+  const tokens = args.split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    const flag = REMOTE_FLAGS.find((f) => token === f || token.startsWith(`${f}=`));
+    if (flag === undefined) {
+      out.push(token);
+      continue;
+    }
+    if (token === flag) i++; // 连同它的值一起丢掉
+  }
+  return out.join(' ');
+}
+
+/** 从已有 extraArgs 反推远程访问的状态（编辑老实例时用）。 */
+function parseRemoteArgs(args: string): { mode: RemoteMode; host: string; publicUrl: string; trustedHost: string } {
+  const tokens = args.split(/\s+/).filter(Boolean);
+  const host = readArg(tokens, '--host');
+  const publicUrl = readArg(tokens, '--public-url');
+  const trustedHost = readArg(tokens, '--trusted-host');
+  const bindHost = host && host !== '127.0.0.1' && host !== 'localhost' ? host : '';
+  const mode: RemoteMode = publicUrl ? 'public' : bindHost ? 'lan' : 'off';
+  return { mode, host: bindHost, publicUrl, trustedHost };
+}
+
+/** URL → host（`--trusted-host` 默认取对外地址的 host）。 */
+function hostOfUrl(url: string): string {
+  try {
+    return new URL(url.trim()).host;
+  } catch {
+    return '';
+  }
+}
+
+/** 参数里的 --port（远程访问的预览地址要用）。 */
+function portOfArgs(args: string): string {
+  const m = /--port(?:[=\s]+(\d+))?/i.exec(args);
+  return m && m[1] ? m[1] : '3080';
+}
 
 // 源码启动的默认三命令：pnpm install → pnpm run build → pnpm dsh web。
 const DEFAULT_SOURCE_INIT = 'pnpm install';
@@ -58,6 +122,13 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
     const args = (editing?.extraArgs ?? '').split(/\s+/).filter(Boolean);
     return args.includes('--no-open');
   });
+  // —— 远程访问：从已有 extraArgs 反推（编辑时），保存时再拼回去 ——
+  const [remoteMode, setRemoteMode] = useState<RemoteMode>(() => parseRemoteArgs(editing?.extraArgs ?? '').mode);
+  const [remoteHost, setRemoteHost] = useState<string>(() => parseRemoteArgs(editing?.extraArgs ?? '').host);
+  const [remoteHostCustom, setRemoteHostCustom] = useState(false);
+  const [publicUrl, setPublicUrl] = useState<string>(() => parseRemoteArgs(editing?.extraArgs ?? '').publicUrl);
+  const [trustedHost, setTrustedHost] = useState<string>(() => parseRemoteArgs(editing?.extraArgs ?? '').trustedHost);
+  const [localAddrs, setLocalAddrs] = useState<LocalAddress[]>([]);
   const dirInputRef = useRef<HTMLInputElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
 
@@ -108,6 +179,23 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionMode]);
+
+  // 本机地址候选：后端枚举网卡（回环 / 链路本地已过滤，局域网排在前面）。
+  // 只读一次，与版本无关 —— 表单打开就取，避免切到「局域网」时下拉是空的。
+  useEffect(() => {
+    let alive = true;
+    api
+      .listLocalAddresses()
+      .then((list) => {
+        if (alive) setLocalAddrs(list ?? []);
+      })
+      .catch(() => {
+        // 枚举失败就当没有候选：下拉里仍有「手动输入」，不影响保存。
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const refreshVersionList = async () => {
     setVersionListLoading(true);
@@ -186,6 +274,63 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
   const chosenVersion = rawVersion === 'latest' ? registry?.latest || 'latest' : rawVersion;
   const offBestFit = !!bestFit && !!chosenVersion && chosenVersion !== bestFit;
 
+  // 远程访问区块只对 0.3.0+ 显示。这是**表单可见性**，不是功能门控 ——
+  // 功能到底可用不可用仍然只由右栏「兼容性」的实时探测决定（见 AGENTS.md 第 9 节）。
+  const remoteSupported = !sourceMode && supportsRemoteVersion(chosenVersion);
+
+  // 「局域网」模式默认选中第一个局域网地址 —— 用户不用知道自己的 IP。
+  useEffect(() => {
+    if (!remoteSupported || remoteMode !== 'lan' || remoteHost || remoteHostCustom) return;
+    const first = localAddrs.find((a) => a.kind === 'lan') ?? localAddrs[0];
+    if (first) setRemoteHost(first.ip);
+  }, [remoteSupported, remoteMode, remoteHost, remoteHostCustom, localAddrs]);
+
+  // 切换模式时把监听地址归位：局域网模式自动挑一个；反代模式默认不绑（反代在本机时
+  // 127.0.0.1 就够）。不归位的话，从「局域网」切到「反代」会莫名其妙带上一个 --host。
+  const switchRemoteMode = (mode: RemoteMode) => {
+    setRemoteMode(mode);
+    if (mode === 'public') {
+      setRemoteHost('');
+      setRemoteHostCustom(false);
+    }
+  };
+
+  // 反代模式：--trusted-host 留空就用对外地址的 host（缺它 DSH 会判「不可信地址」）。
+  const trustedHostFallback = hostOfUrl(publicUrl);
+  const effectiveTrustedHost = trustedHost.trim() || trustedHostFallback;
+
+  // 本区块生成的参数。保存时拼进 extraArgs，命令预览也用它。
+  const remoteArgs = (() => {
+    if (!remoteSupported || remoteMode === 'off') return '';
+    const parts: string[] = [];
+    if (remoteMode === 'lan') {
+      if (remoteHost.trim()) parts.push('--host', remoteHost.trim());
+    } else {
+      const url = publicUrl.trim();
+      if (url) {
+        parts.push('--public-url', url);
+        if (effectiveTrustedHost) parts.push('--trusted-host', effectiveTrustedHost);
+      }
+      // 反代在本机时不用绑 --host；反代在别的机器上时才选一个监听地址。
+      if (remoteHost.trim()) parts.push('--host', remoteHost.trim());
+    }
+    return parts.join(' ');
+  })();
+
+  // 「附加参数」里用户手写的内容：把本区块管理的 flag 与 --no-open 都剥掉。
+  const userArgs = stripRemoteArgs(form.extraArgs)
+    .split(/\s+/)
+    .filter((a) => a && a !== '--no-open')
+    .join(' ');
+  const finalExtraArgs = [userArgs, remoteArgs, noOpen ? '--no-open' : ''].filter(Boolean).join(' ');
+  const remotePort = portOfArgs(form.extraArgs);
+  const remotePreview =
+    remoteMode === 'public'
+      ? publicUrl.trim() || '…'
+      : remoteHost.trim()
+        ? `http://${remoteHost.trim()}:${remotePort}`
+        : '…';
+
   const save = async () => {
     if (!form.directory.trim()) {
       setError('请选择启动目录');
@@ -194,6 +339,20 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
     if (!sourceMode && versionInvalid) {
       setError('版本号格式不正确：应为 x.y.z 或 x.y.z-预发布（如 0.1.1-rc.2）');
       return;
+    }
+    if (remoteSupported && remoteMode === 'lan' && !remoteHost.trim()) {
+      setError('「局域网」模式请选择一个监听地址（下拉里是本机网卡地址）');
+      return;
+    }
+    if (remoteSupported && remoteMode === 'public') {
+      if (!/^https?:\/\//i.test(publicUrl.trim())) {
+        setError('「反代 / 公网 / VPN」模式请填写对外地址，并带上 http:// 或 https://');
+        return;
+      }
+      if (!effectiveTrustedHost) {
+        setError('请填写信任地址（--trusted-host），或让对外地址带上域名');
+        return;
+      }
     }
     setError(null);
     setSaving(true);
@@ -206,13 +365,9 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
         payload.buildCmd = (form.buildCmd || '').trim() || DEFAULT_SOURCE_BUILD;
         payload.startCmd = (form.startCmd || '').trim() || DEFAULT_SOURCE_START;
       }
-      // 把 --no-open 从用户输入的 extraArgs 里剥出来，按开关状态重新拼上 ——
-      // 避免"用户关了开关但 extraArgs 里还留着 --no-open"或者"开了开关但没拼上"的双写问题。
-      const userArgs = form.extraArgs
-        .split(/\s+/)
-        .filter((a) => a && a !== '--no-open')
-        .join(' ');
-      payload.extraArgs = [userArgs, noOpen ? '--no-open' : ''].filter(Boolean).join(' ');
+      // extraArgs 统一在这里拼：用户手写参数（已剥掉远程访问三个 flag 与 --no-open）
+      // + 远程访问区块生成的参数 + 按开关状态补的 --no-open。三处各管一段，不会双写。
+      payload.extraArgs = finalExtraArgs;
       const finalVersion = sourceMode
         ? 'latest'
         : (versionMode === 'latest' ? 'latest' : (form.version.trim() || 'latest'));
@@ -461,26 +616,155 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
             </div>
           </div>
 
+          {/* 远程访问：DSH 0.3.0+ 才有（跨设备登录 / 二维码）。参数由这里生成，
+              不再要求用户在「附加参数」里手写 --host / --public-url / --trusted-host。 */}
+          {remoteSupported && (
+            <div className="field">
+              <span className="field-label">
+                远程访问 <span className="muted">（让手机 / 另一台设备登录）</span>
+              </span>
+              <div className="radio-row radio-row-3">
+                <label className={`radio-card ${remoteMode === 'off' ? 'selected' : ''}`}>
+                  <input
+                    type="radio"
+                    name="remote"
+                    checked={remoteMode === 'off'}
+                    onChange={() => switchRemoteMode('off')}
+                  />
+                  <span className="radio-title">仅本机</span>
+                  <span className="radio-sub">只听 127.0.0.1</span>
+                </label>
+                <label className={`radio-card ${remoteMode === 'lan' ? 'selected' : ''}`}>
+                  <input
+                    type="radio"
+                    name="remote"
+                    checked={remoteMode === 'lan'}
+                    onChange={() => switchRemoteMode('lan')}
+                  />
+                  <span className="radio-title">局域网</span>
+                  <span className="radio-sub">同一 Wi-Fi / 内网可登录</span>
+                </label>
+                <label className={`radio-card ${remoteMode === 'public' ? 'selected' : ''}`}>
+                  <input
+                    type="radio"
+                    name="remote"
+                    checked={remoteMode === 'public'}
+                    onChange={() => switchRemoteMode('public')}
+                  />
+                  <span className="radio-title">反代 / 公网</span>
+                  <span className="radio-sub">域名、VPN 或公网地址</span>
+                </label>
+              </div>
+
+              {remoteMode !== 'off' && (
+                <div className="remote-body">
+                  {remoteMode === 'public' && (
+                    <>
+                      <label className="field remote-sub">
+                        <span className="field-label">对外地址 <span className="muted">（--public-url）</span></span>
+                        <input
+                          value={publicUrl}
+                          onChange={(e) => setPublicUrl(e.target.value)}
+                          placeholder="https://dsh.example.com/"
+                        />
+                      </label>
+                      <label className="field remote-sub">
+                        <span className="field-label">
+                          信任地址 <span className="muted">（--trusted-host，留空取对外域名）</span>
+                        </span>
+                        <input
+                          value={trustedHost}
+                          onChange={(e) => setTrustedHost(e.target.value)}
+                          placeholder={trustedHostFallback || 'dsh.example.com'}
+                        />
+                        <div className="field-hint">
+                          反向代理 / 公网入口必须同时给信任地址，缺了 DSH 会判「不可信地址」并拒绝跨设备登录。
+                        </div>
+                      </label>
+                    </>
+                  )}
+
+                  <label className="field remote-sub">
+                    <span className="field-label">
+                      监听地址 <span className="muted">（--host）</span>
+                    </span>
+                    <div className="row">
+                      {remoteHostCustom ? (
+                        <input
+                          value={remoteHost}
+                          onChange={(e) => setRemoteHost(e.target.value)}
+                          placeholder="本机 IP，如 192.168.1.20"
+                        />
+                      ) : (
+                        <select
+                          className="version-select"
+                          value={remoteHost}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            if (value === CUSTOM_HOST) {
+                              setRemoteHostCustom(true);
+                              return;
+                            }
+                            setRemoteHost(value);
+                          }}
+                        >
+                          <option value="">
+                            {remoteMode === 'public' ? '默认（127.0.0.1 —— 反向代理在本机时用它）' : '请选择本机地址…'}
+                          </option>
+                          {localAddrs.map((a) => (
+                            <option key={`${a.ip}|${a.iface}`} value={a.ip}>
+                              {a.ip} · {a.iface}（{a.note}）
+                            </option>
+                          ))}
+                          <option value={CUSTOM_HOST}>✏️ 手动输入地址…</option>
+                        </select>
+                      )}
+                      {remoteHostCustom && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          onClick={() => {
+                            setRemoteHostCustom(false);
+                            if (!localAddrs.some((a) => a.ip === remoteHost)) setRemoteHost('');
+                          }}
+                        >
+                          取消
+                        </button>
+                      )}
+                    </div>
+                    <div className="field-hint">
+                      {localAddrs.length === 0
+                        ? '没检测到可用的本机网卡地址，可用「手动输入」。'
+                        : '绑了地址之后本机 127.0.0.1 不再监听；「已就绪」标签与内嵌视图会改用这个地址。'}
+                      {remoteMode === 'public' && ' 反向代理在别的机器上时才需要选它。'}
+                    </div>
+                  </label>
+
+                  <div className="field-hint remote-preview">
+                    访问地址：
+                    <code className="mono">{remotePreview}</code>
+                    {remoteMode === 'lan' && '（同局域网设备用它扫码登录）'}
+                    {remoteMode === 'public' && '（对外入口；扫码登录由 DSH 的「远程连接」面板生成）'}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="field">
             <span className="field-label">附加参数 <span className="muted">（可选）</span></span>
             <input
-              value={form.extraArgs
-                .split(/\s+/)
-                .filter((a) => a && a !== '--no-open')
-                .join(' ')}
+              value={userArgs}
               onChange={(e) => set({ extraArgs: e.target.value })}
-              placeholder="如 --port 3081 --host 192.168.1.20（将追加到 dsh web 之后）"
+              placeholder="其它参数，如 --port 3081"
             />
             <div className="field-hint">
               最终命令示例：
-              <code className="mono">{form.pkgMgr === 'local' ? 'npx @deepseek-ai/dsh' : (form.pkgMgr === 'npx' ? 'npx -y' : 'pnpm dlx')} {form.pkgMgr === 'local' ? '' : '@deepseek-ai/dsh@' + (versionMode === 'latest' ? 'latest' : (form.version || '…'))} web{form.extraArgs.split(/\s+/).filter((a) => a && a !== '--no-open').join(' ') ? ' ' + form.extraArgs.split(/\s+/).filter((a) => a && a !== '--no-open').join(' ') : ''}{noOpen ? ' --no-open' : ''}</code>
+              <code className="mono">{form.pkgMgr === 'local' ? 'npx @deepseek-ai/dsh' : (form.pkgMgr === 'npx' ? 'npx -y' : 'pnpm dlx')} {form.pkgMgr === 'local' ? '' : '@deepseek-ai/dsh@' + (versionMode === 'latest' ? 'latest' : (form.version || '…'))} web{finalExtraArgs ? ' ' + finalExtraArgs : ''}</code>
             </div>
             <div className="field-hint">
-              想让手机 / 另一台设备登录（DSH 0.3.0+ 的「远程连接」）：同局域网用
-              <code className="mono">--host 192.168.1.20</code>；走反代 / 公网 / VPN 再加
-              <code className="mono">--public-url https://…/ --trusted-host …</code>（两个都要给，缺 trusted-host 会判「不可信地址」）。
-              绑了 <code className="mono">--host</code> 之后本机 <code className="mono">127.0.0.1</code> 不再监听，
-              「已就绪」标签与内嵌视图会跟着改成那个地址。
+              远程访问的 <code className="mono">--host</code> / <code className="mono">--public-url</code> /{' '}
+              <code className="mono">--trusted-host</code> 由上面的区块生成，这里不用重复填。
             </div>
           </div>
 
@@ -554,3 +838,4 @@ export default function InstanceForm({ registry, bestFit, editing, onClose, onSa
     </div>
   );
 }
+

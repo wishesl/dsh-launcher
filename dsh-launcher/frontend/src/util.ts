@@ -67,6 +67,27 @@ export function isValidVersion(v: string): boolean {
   return SEMVER_RE.test(v.trim());
 }
 
+/**
+ * 这个 DSH 版本有没有「远程访问」（跨设备登录 / 二维码）。
+ *
+ * 判据只看 **major.minor ≥ 0.3**：功能是 0.3.0-rc.1 引入的，而 semver 里
+ * `0.3.0-rc.1 < 0.3.0`，按 ">= 0.3.0" 判会把 rc 版误判成不支持。
+ * `latest` / 解析不出来的版本号一律**按支持处理**（藏掉区块只会让用户以为没这功能，
+ * 而真不支持的版本多传一个参数也只是启动报错，比"功能凭空消失"好排查）。
+ *
+ * ⚠️ 这只用于**表单显示**，不是功能门控 —— 能不能用始终由能力探测决定。
+ */
+export function supportsRemoteVersion(v: string): boolean {
+  const raw = (v || '').trim();
+  if (!raw || raw === 'latest') return true;
+  const m = /^(\d+)\.(\d+)(?:\.|$)/.exec(raw);
+  if (!m) return true;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return true;
+  return major > 0 || minor >= 3;
+}
+
 // Extract `owner/repo` (lowercased) from a GitHub URL, or null.
 export function githubRepoOf(url: string): string | null {
   const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:[/?#].*)?$/.exec(url);
@@ -215,5 +236,4 @@ export function bridgeStatusOf(
     title: `${who}：${item?.reason || '还没收到插件的能力报告'}。内嵌 / 主题反向同步 / 重启投递这次不可用。`,
   };
 }
-
 

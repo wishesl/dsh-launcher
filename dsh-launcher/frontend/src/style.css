@@ -1552,6 +1552,18 @@ body.resizing .log-drawer { transition: none; }
 .radio-title { font-weight: 600; font-size: 13px; }
 .radio-sub { font-size: 11.5px; color: var(--text-3); font-family: var(--mono); }
 .spec-version { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+/* 远程访问（实例表单）：三张单选卡下面的子字段，用一条竖线收成一组 */
+.remote-body {
+  margin-top: 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.remote-body .field { gap: 4px; }
+.remote-preview { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
+.remote-preview code { font-size: 11.5px; }
 .field-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
 .field-check input { width: auto; }
 .form-autostart { display: flex; align-items: center; gap: 10px; margin-top: 2px; font-size: 12.5px; cursor: pointer; }
@@ -1929,4 +1941,3 @@ button.brand-ver:hover { border-color: var(--accent); color: var(--accent); back
   }
   [data-theme="system"] .update-log .muted { color: #adb2b8; }
 }
-

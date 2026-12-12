@@ -225,6 +225,10 @@ cd dsh-launcher && wails build
     （按 `--host`/`--port` 推的本机地址，`--public-url` 在后面连不上时靠它进 ready）；
     ③ 内嵌地址 = **探通的那个基地址** + 横幅里的 `RawQuery`（对外地址只对别的设备有效）。
     另外 `pageOriginSet` 要把实例公布的 Origin 也列进去，否则网页端即时通道静默失效。
+    表单侧（`InstanceForm`）的「远程访问」区块在版本 ≥0.3 时出现，地址候选由后端
+    `ListLocalAddresses` 枚举（别让用户手填 IP）；`--host` / `--public-url` / `--trusted-host`
+    三个 flag 与 `--no-open` 同一套处理：从 `extraArgs` 里剥出来喂给表单、保存时再拼回去
+    （**不要在输入框里让用户手写这三个 flag**，会与区块双写）。
 
 ---
 

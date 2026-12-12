@@ -40,6 +40,14 @@ export interface DSHVersion {
   isLatest: boolean;
 }
 
+/** 本机一个可以作为 DSH `--host` 的 IPv4 地址（后端 ListLocalAddresses 给）。 */
+export interface LocalAddress {
+  ip: string;
+  iface: string;
+  kind: 'lan' | 'vpn' | 'virtual' | string;
+  note: string;
+}
+
 export interface RegistryInfo {
   package: string;
   latest: string;
@@ -383,4 +391,3 @@ export interface UpdateOpState {
   /** 本次运行已就位（替换完成，退出后生效）的版本；"" = 没有。 */
   appliedVersion: string;
 }
-

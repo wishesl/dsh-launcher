@@ -146,6 +146,10 @@ export function ListInstalledPlugins() {
   return window['go']['main']['App']['ListInstalledPlugins']();
 }
 
+export function ListLocalAddresses() {
+  return window['go']['main']['App']['ListLocalAddresses']();
+}
+
 export function MarketOpRunning() {
   return window['go']['main']['App']['MarketOpRunning']();
 }

@@ -74,6 +74,8 @@ export function ListFavorites():Promise<Array<main.FavoritePlugin>>;
 
 export function ListInstalledPlugins():Promise<Array<main.InstalledPlugin>>;
 
+export function ListLocalAddresses():Promise<Array<main.LocalAddress>>;
+
 export function MarketOpRunning():Promise<boolean>;
 
 export function OpenReleasePage():Promise<void>;
