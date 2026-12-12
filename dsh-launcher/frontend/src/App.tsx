@@ -57,6 +57,15 @@ const CONTENT_FLOOR = 360;
 /** 布局固定开销：.app 左右各 14px padding + 侧栏卡压在主卡上的 10px 层叠。 */
 const LAYOUT_CHROME = 38;
 
+/** 两个地址是否同源 —— 同源时页面自己会重连，不必换 src 把整页重新加载一次。 */
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const [view, setView] = useState<ViewKey>('versions'); // 首页默认打开「版本历史」
   const [instances, setInstances] = useState<Instance[]>([]);
@@ -229,6 +238,10 @@ export default function App() {
   const logsRef = useRef<Record<string, LogEvent[]>>({});
   const marketLogsRef = useRef<string[]>([]);
   const updateLogsRef = useRef<string[]>([]);
+  // 内嵌视图的「粘住」目标与当前 src。DSH 重启 / 停止的瞬间实例状态会短暂离开
+  // ready|running，但已经加载的 DSH 页面能自己重连 —— 不能因为这个空窗把 iframe 卸掉。
+  const embedHeldId = useRef('');
+  const embedUrlRef = useRef('');
   // 启动后自检只跑一次：改偏好（或 StrictMode 双挂载）不该反复打 GitHub（匿名限流 60/h）。
   const updateAutoChecked = useRef(false);
   // 主题初值只 bootstrap 一次（StrictMode 双挂载不该把已收到的实例主题按回系统）。
@@ -784,7 +797,24 @@ export default function App() {
     null;
 
   // 内嵌目标：只有启动器自己拉起的实例，启动日志里才有带 token 的地址。
-  const embedInstance = dshLive;
+  // dshLive 在重启 / 停止的空窗里会变成 null；内嵌态下改为「粘住上一次的实例」，
+  // 这样 iframe 不会被卸载 —— 页面自己会重连（重启后 token 变了也不需要重新加载）。
+  const embedHeldInstance = embedHeldId.current
+    ? instances.find((i) => i.id === embedHeldId.current) ?? null
+    : null;
+  const embedInstance = dshLive ?? (embedMode ? embedHeldInstance : null);
+
+  // 记住最后一次真正在跑的实例 id，供上面的粘住逻辑使用。
+  useEffect(() => {
+    if (dshLive) embedHeldId.current = dshLive.id;
+  }, [dshLive]);
+  // 退出内嵌视图就解除粘住：下次进入应按当时真正在运行的实例重新选，而不是回放旧页面。
+  useEffect(() => {
+    if (!embedMode) embedHeldId.current = '';
+  }, [embedMode]);
+  useEffect(() => {
+    embedUrlRef.current = embedUrl;
+  }, [embedUrl]);
 
   // 顶栏「插件连接状态」胶囊描述哪台实例：跟「DSH 已就绪」同一套上下文（优先探测到端口的
   // 实例，没有就退到启动器托管的那台）。两者都没有时胶囊整块不渲染。
@@ -794,9 +824,15 @@ export default function App() {
   // 进入内嵌模式（或实例状态变化）时自动解析带 token 的地址并加载。
   // 启动日志那行可能要等一两秒才出现，所以轮询几次。
   useEffect(() => {
-    if (!embedMode || !embedInstance) {
+    if (!embedMode) {
       setEmbedUrl('');
       setEmbedNote('');
+      return;
+    }
+    if (!embedInstance) {
+      // 实例被删除 / 已经不存在：旧 iframe 没有归属了，清掉。
+      setEmbedUrl('');
+      setEmbedNote('实例不存在或未运行，没有可内嵌的地址。');
       return;
     }
     let active = true;
@@ -805,10 +841,15 @@ export default function App() {
       const url = await api.getEmbedURL(embedInstance.id).catch(() => '');
       if (!active) return;
       if (url) {
-        setEmbedUrl(url);
+        // 同源时通常只是 token 换了：保持 iframe 不动，DSH 页面会自己重连。
+        // 只有主机 / 端口变了（比如重启后换了 --port）才需要换 src。
+        const prev = embedUrlRef.current;
+        if (!prev || !sameOrigin(prev, url)) setEmbedUrl(url);
         setEmbedNote('');
         return;
       }
+      // 已经有页面在显示：重启空窗里保持原样，不要换回「正在解析地址」的空白页。
+      if (embedUrlRef.current) return;
       if (tries++ >= 20) {
         setEmbedNote(
           embedInstance.status === 'ready' || embedInstance.status === 'running'
@@ -921,9 +962,20 @@ export default function App() {
 
   // 「刷新」：换掉 iframe 的 key，强制整页重新加载。
   const reloadEmbed = useCallback(() => {
-    if (!embedUrl) return;
-    setEmbedReload((n) => n + 1);
-  }, [embedUrl]);
+    const id = embedInstance?.id;
+    if (!id) return;
+    // 先取最新的带 token 地址：DSH 重启后 token 会变，用旧 token 刷新可能 401。
+    void api
+      .getEmbedURL(id)
+      .catch(() => '')
+      .then((url) => {
+        if (url) {
+          embedUrlRef.current = url;
+          setEmbedUrl(url);
+        }
+        setEmbedReload((n) => n + 1);
+      });
+  }, [embedInstance?.id]);
 
   // Live activity badge for the header 运行日志 button.
   const logsLive =
