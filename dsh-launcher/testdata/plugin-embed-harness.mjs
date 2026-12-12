@@ -1,22 +1,25 @@
 /**
- * 内嵌授权放宽（embedRelax）的契约测试：跑**真插件代码**（不是复刻逻辑），
- * 用假 connection service 复现上游各种请求形状，断言：
+ * 内嵌授权放宽（embedRelax）的契约测试：跑**真插件代码**（不是复刻逻辑），用假的
+ * connection / webServer service 复现上游各种请求形状，断言：
  *   1) 放宽判据命中的请求（内嵌文档自己调的 /api、启动器页面发的白名单来源）能拿到 peer；
- *   2) 陌生来源（evil.example）仍然被拒 —— 放宽只免"认证"，不放宽来源判定；
- *   3) 翻车形状（admit 自带逻辑、且拿不到 browserPeer）必须**判负**（能力置 false）；
- *   4) index 换成 Fetch `Request`（0.2.2-rc.1）时，跨站 + 有效 token 也必须被放行，
- *      且错误 token / 同站请求不得放宽。
+ *   2) 陌生来源（evil.example）、陌生 Host（DNS rebinding 形状）仍然被拒；
+ *   3) 翻车形状（拿不到 browserPeer、或 `webserver/authorize` 根本不 consult 监听器）
+ *      必须**判负**（能力置 false）；
+ *   4) 0.2.2-rc.1 的 Fetch `Request` index 形状、0.3.0-rc.1 的 webserver 形状都要放行。
  *
  * 为什么需要这个 harness：0.2.1-alpha.5 起上游把 /api 的准入从
  * `admit() → requestRejection()` 反成 `requestRejection() → admit()`，只覆盖
- * `requestRejection` 就成了死代码，症状是内嵌视图每条 /api 401、web boot 报
- * `1 entry did not activate`（0.2.1-rc.1 实测）；0.2.2-rc.1 又把 index 请求包成
- * Fetch `Request`（头是 `Headers` 实例），按普通对象取头恒为 undefined → 整页 401
- * `dsh web authentication required`。两条回归都必须被测试钉住。
+ * `requestRejection` 就成了死代码（每条 /api 401）；0.2.2-rc.1 又把 index 请求包成
+ * Fetch `Request`（头是 `Headers` 实例），按普通对象取头恒为 undefined → 整页 401。
+ * 0.3.0-rc.1 更彻底：认证整个搬出 connection（`browserAuth` / `authorizeIndex` /
+ * `requestRejection` 全没了），准入改为 `webserver/authorize` bail 事件 —— 旧代码在
+ * 第一行就判负，内嵌入口被置灰。三条回归都必须被测试钉住。
  *
- * 用法：node --import ./testdata/plugin-test-register.mjs testdata/plugin-embed-harness.mjs <new|old|fetch|nopeer>
- * 由 launcher_bridge_plugin_test.go 的 TestEmbedRelaxCapabilityAcrossUpstreamShapes 驱动（带桥接 env，
- * 所以能力会随握手上报给 Go 侧断言）。
+ * 用法：node --import ./testdata/plugin-test-register.mjs testdata/plugin-embed-harness.mjs <mode>
+ *   new / old / fetch / nopeer         —— ≤0.2.x 的 connection 形状
+ *   web / web-broken / web-nopeer      —— 0.3.0-rc.1 的 webserver 形状
+ * 由 launcher_bridge_plugin_test.go 的 TestEmbedRelaxCapabilityAcrossUpstreamShapes 驱动
+ * （带桥接 env，所以能力会随握手上报给 Go 侧断言）。
  */
 import { apply } from "../embed/dsh-launcher-plugin/lib/index.js";
 
@@ -26,22 +29,33 @@ const record = (level) => (msg) => {
 	logs.push(`${level}: ${msg}`);
 };
 
+const LAUNCH_TOKEN = "LAUNCH";
+const EMBED_HOST = "127.0.0.1:3080";
+
 /** 三类请求：内嵌文档自身（Origin 与 Host 同源）/ 启动器页面（白名单来源）/ 陌生来源。 */
 const SAME_HOST_REQUEST = {
 	method: "POST",
 	url: "/api",
-	headers: { host: "127.0.0.1:3080", origin: "http://127.0.0.1:3080" },
+	headers: { host: EMBED_HOST, origin: `http://${EMBED_HOST}` },
 };
 const LAUNCHER_PAGE_REQUEST = {
 	method: "POST",
 	url: "/api",
-	headers: { host: "127.0.0.1:3080", origin: "http://wails.localhost", "sec-fetch-site": "cross-site" },
+	headers: { host: EMBED_HOST, origin: "http://wails.localhost", "sec-fetch-site": "cross-site" },
 };
 const STRANGER_REQUEST = {
 	method: "POST",
 	url: "/api",
-	headers: { host: "127.0.0.1:3080", origin: "http://evil.example" },
+	headers: { host: EMBED_HOST, origin: "http://evil.example" },
 };
+/** DNS rebinding：Host 是攻击者域名（解析到 127.0.0.1），Origin 与它"同源"。 */
+const REBINDING_REQUEST = {
+	method: "POST",
+	url: "/api",
+	headers: { host: "evil.example:3080", origin: "http://evil.example:3080" },
+};
+
+// —— ≤0.2.x 的 connection 形状 ——
 
 /**
  * 0.2.1-alpha.5 / 0.2.1-rc.1 的形状（实测源码 dsh-client-connection/lib/index.js）：
@@ -52,7 +66,7 @@ function newShapeConnection() {
 	return {
 		browserPeer,
 		browserAuth: {
-			launchToken: "LAUNCH",
+			launchToken: LAUNCH_TOKEN,
 			/** 跨站 iframe 里 SameSite=Strict 会话 cookie 永远不来 —— 恒 false。 */
 			isAuthenticated: () => false,
 			authenticateApi: () => void 0,
@@ -79,7 +93,7 @@ function oldShapeConnection() {
 	const operatorPeer = { id: "operator-peer" };
 	return {
 		browserAuth: {
-			launchToken: "LAUNCH",
+			launchToken: LAUNCH_TOKEN,
 			isAuthenticated: () => false,
 		},
 		authorizeIndex: () => false,
@@ -99,7 +113,7 @@ function oldShapeConnection() {
 function noPeerConnection() {
 	return {
 		browserAuth: {
-			launchToken: "LAUNCH",
+			launchToken: LAUNCH_TOKEN,
 			isAuthenticated: () => false,
 		},
 		authorizeIndex: () => false,
@@ -124,43 +138,178 @@ function fetchShapeConnection() {
 	};
 }
 
-const CONNECTIONS = {
-	new: newShapeConnection,
-	old: oldShapeConnection,
-	nopeer: noPeerConnection,
-	fetch: fetchShapeConnection,
-};
-const makeConnection = CONNECTIONS[mode];
-if (makeConnection === void 0) {
-	console.error(`HARNESS FAIL: 未知 mode ${mode}（可选 ${Object.keys(CONNECTIONS).join(" / ")}）`);
-	process.exit(2);
+// —— 0.3.0-rc.1 的 webserver 形状 ——
+
+/**
+ * 迷你 cordis 事件总线：`on(name, cb, {prepend})` + `emit(thisArg, name, ...)` +
+ * `waterfall` 语义的下一跳。足够跑真插件的两个监听器。
+ */
+function eventBus() {
+	const table = new Map();
+	const bus = {
+		on(name, callback, options) {
+			const prepend = options === true || options?.prepend === true;
+			const hooks = table.get(name) ?? [];
+			if (prepend) hooks.unshift(callback);
+			else hooks.push(callback);
+			table.set(name, hooks);
+			return () => {};
+		},
+		emit(thisArg, name, ...args) {
+			for (const callback of [...(table.get(name) ?? [])]) callback(...args);
+		},
+		active(name) {
+			return [...(table.get(name) ?? [])];
+		},
+	};
+	return bus;
 }
 
-const conn = makeConnection();
-const ctx = {
-	logger: {
-		info: record("info"),
-		warn: record("warn"),
-		error: record("error"),
-		debug: record("debug"),
-	},
-	timeout: (fn, ms) => setTimeout(fn, ms),
-	effect: (fn) => fn(),
-	get: () => void 0,
-	tools: { register: () => ({ dispose() {} }) },
-	on: () => () => {},
-	inject: (deps, cb) => {
-		// 只有 connection 需要注入；其余（settings / appExit / timer…）本测试不覆盖。
-		// 注入进来的 ctx 在真 cordis 里是完整 Context（带 logger），这里照着给。
-		if (Array.isArray(deps) && deps.includes("connection")) {
-			cb({ get: () => conn, logger: ctx.logger });
-		}
-	},
-};
+/**
+ * 0.3.0-rc.1 的 service 组合（实测源码）：
+ *   - `connection` 只剩 `browserPeer` + `authentication` + `isTrustedRequest`
+ *     （Host/Origin 门，`sec-fetch-site: cross-site` 一律否）；
+ *   - 认证（launch token 兑换 cookie、`/api` 准入）搬到 `host-authentication-token`，
+ *     `/api` 与 WebSocket 的准入统一由 `webserver/authorize` bail 事件裁决，
+ *     第一个非空结论胜出；`connection` 自己的监听器在"没 cookie"时给 deny。
+ */
+function webserverShape({ broken = false, withPeer = true } = {}) {
+	const bus = eventBus();
+	const browserPeer = { id: "browser-peer", signal: { aborted: false } };
+	const conn = {
+		...(withPeer ? { browserPeer } : {}),
+		isTrustedRequest(request) {
+			const headers = request?.headers ?? {};
+			const host = headers.host ?? "";
+			if (!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host)) return false;
+			if (headers["sec-fetch-site"] === "cross-site") return false;
+			const origin = headers.origin;
+			if (origin === void 0) return true;
+			try {
+				return new URL(origin).host === host;
+			} catch {
+				return false;
+			}
+		},
+	};
+	const webServer = {
+		getOrigin: () => `http://${EMBED_HOST}`,
+		/** 真实现：`ctx.bail(webserver/authorize)`，第一个非空结论胜出；都没有就按 deny。 */
+		authorize(request, policy) {
+			if (!broken) {
+				for (const callback of bus.active("webserver/authorize")) {
+					const decision = callback(request, policy);
+					if (decision !== void 0) return decision;
+				}
+			}
+			return { kind: "deny", status: 401 };
+		},
+	};
+	const webApp = { getAdvertisedUrl: () => `http://${EMBED_HOST}` };
+	const loader = { await: () => Promise.resolve() };
+	return { bus, conn, webServer, webApp, loader };
+}
+
+/** 通用 ctx 施工：真插件会用到 logger / timeout / effect / get / on / emit / inject / tools。 */
+function makeCtx({ conn, webServer, webApp, loader, bus }) {
+	const ctx = {
+		logger: {
+			info: record("info"),
+			warn: record("warn"),
+			error: record("error"),
+			debug: record("debug"),
+		},
+		timeout: (fn, ms) => setTimeout(fn, ms),
+		effect: (fn) => fn(),
+		get: (name) => {
+			if (name === "connection") return conn;
+			if (name === "webServer") return webServer;
+			if (name === "webApp") return webApp;
+			if (name === "loader") return loader;
+			return void 0;
+		},
+		on: (name, callback, options) => bus.on(name, callback, options),
+		emit: (thisArg, name, ...args) => bus.emit(thisArg, name, ...args),
+		tools: { register: () => ({ dispose() {} }) },
+		inject: (deps, cb) => {
+			// 真 cordis 里注入进来的 ctx 是完整 Context（带 logger / on / emit），这里用同一个。
+			if (!Array.isArray(deps)) return;
+			if (deps.includes("connection")) cb(ctx);
+			else if (deps.includes("webServer") && webServer !== void 0) cb(ctx);
+		},
+	};
+	return ctx;
+}
+
+const failures = [];
+const fail = (message) => failures.push(message);
+/** 日志断言统一推迟到末尾：0.3.0 形状的结论是异步出的（loader.await().then）。 */
+const logExpectations = [];
+const expectLog = (label, needle) => logExpectations.push({ label, needle });
+
+/**
+ * 驱动一次 `webserver/request` 瀑布：按注册顺序跑到第一个不调 next 的监听器（=上游路由派发）。
+ * 返回真派发时的 req，断言看它被改成了什么。
+ */
+async function driveRequest(bus, request) {
+	const chain = bus.active("webserver/request");
+	let index = 0;
+	const response = { headersSent: false, writeHead() { this.headersSent = true; }, end() {} };
+	const next = async () => {
+		const callback = chain[index++];
+		if (callback === void 0) return "dispatched";
+		return callback(request, response, next);
+	};
+	await next();
+	return request;
+}
+
+const indexEntry = (search, site) => ({
+	method: "GET",
+	url: `/${search}`,
+	headers: { host: EMBED_HOST, ...(site === void 0 ? {} : { "sec-fetch-site": site }) },
+});
+
+const embedMode = mode === "web" || mode === "web-broken" || mode === "web-nopeer";
+
+let conn;
+let webServer;
+let webApp;
+let loader;
+let bus = eventBus();
+
+if (embedMode) {
+	const env = webserverShape({ broken: mode === "web-broken", withPeer: mode !== "web-nopeer" });
+	bus = env.bus;
+	conn = env.conn;
+	webServer = env.webServer;
+	webApp = env.webApp;
+	loader = env.loader;
+	// 同一个总线上再挂一个"假 host-authentication-token"：它才是 launch token 的唯一出处
+	// （`webserver/entry-url` 监听器把自己带 token 的登录地址追加进来）。
+	bus.on("webserver/entry-url", (_base, entries) => {
+		entries.push({ label: "dsh web", url: `http://${EMBED_HOST}/?token=${LAUNCH_TOKEN}`, open: true });
+	});
+} else {
+	const CONNECTIONS = {
+		new: newShapeConnection,
+		old: oldShapeConnection,
+		nopeer: noPeerConnection,
+		fetch: fetchShapeConnection,
+	};
+	const makeConnection = CONNECTIONS[mode];
+	if (makeConnection === void 0) {
+		console.error(`HARNESS FAIL: 未知 mode ${mode}（可选 new / old / fetch / nopeer / web / web-broken / web-nopeer）`);
+		process.exit(2);
+	}
+	conn = makeConnection();
+}
+// 让事件总线也跟着（legacy 形状下 on/emit 也走同一条总线，只是没人监听）。
+const ctx = makeCtx({ conn, webServer, webApp, loader, bus });
 
 apply(ctx);
 
-const failures = [];
+// —— ≤0.2.x 的断言 ——
 const admits = (request) => {
 	const admission = conn.admit(request);
 	if (admission === void 0) return { kind: "void" };
@@ -168,45 +317,105 @@ const admits = (request) => {
 };
 const expectPeer = (label, request) => {
 	const got = admits(request);
-	if (got.kind !== "peer") failures.push(`${label}: 期望拿到 peer，实际 ${JSON.stringify(got)}`);
+	if (got.kind !== "peer") fail(`${label}: 期望拿到 peer，实际 ${JSON.stringify(got)}`);
 };
 const expectRejected = (label, request) => {
 	const got = admits(request);
-	if (got.kind !== "rejection") failures.push(`${label}: 期望被拒，实际 ${JSON.stringify(got)}`);
-};
-const expectLog = (label, needle) => {
-	if (!logs.some((line) => line.includes(needle))) {
-		failures.push(`${label}: 日志里没有「${needle}」\n${logs.join("\n")}`);
-	}
+	if (got.kind !== "rejection") fail(`${label}: 期望被拒，实际 ${JSON.stringify(got)}`);
 };
 
-expectRejected("陌生来源必须仍被拒", STRANGER_REQUEST);
+if (!embedMode) expectRejected("陌生来源必须仍被拒", STRANGER_REQUEST);
 
 if (mode === "fetch") {
 	// index 必须按 Fetch Request 的形状真跑：跨站 + 有效 token → 直接放行（返回 true）。
 	const shim = { writeHead() {}, end() {} };
 	const indexRequest = (search, site) =>
-		new Request(`http://127.0.0.1:3080/${search}`, {
+		new Request(`http://${EMBED_HOST}/${search}`, {
 			method: "GET",
-			headers: new Headers({ host: "127.0.0.1:3080", "sec-fetch-site": site }),
+			headers: new Headers({ host: EMBED_HOST, "sec-fetch-site": site }),
 		});
 	const served = conn.authorizeIndex(indexRequest(`?token=${conn.browserAuth.launchToken}`, "cross-site"), shim);
-	if (served !== true) {
-		failures.push("跨站 iframe 的 index 请求（Fetch Request 形状）没被放行 —— 内嵌视图会整页 401");
-	}
+	if (served !== true) fail("跨站 iframe 的 index 请求（Fetch Request 形状）没被放行 —— 内嵌视图会整页 401");
 	const wrongToken = conn.authorizeIndex(indexRequest("?token=WRONG", "cross-site"), shim);
-	if (wrongToken !== false) failures.push("错误 token 的 index 请求不该被放行");
+	if (wrongToken !== false) fail("错误 token 的 index 请求不该被放行");
 	const sameSite = conn.authorizeIndex(indexRequest(`?token=${conn.browserAuth.launchToken}`, "same-origin"), shim);
-	if (sameSite !== false) failures.push("同站 index 请求不该走跨站放宽（仍走原 303+cookie）");
+	if (sameSite !== false) fail("同站 index 请求不该走跨站放宽（仍走原 303+cookie）");
 	expectLog("index 放宽成功", "已放宽浏览器会话校验");
 } else if (mode === "nopeer") {
 	// 放宽装不上：请求拿不到 peer，插件必须把能力判负（否则内嵌入口不置灰，用户撞 401）。
 	expectRejected("判负形状不得放行", SAME_HOST_REQUEST);
 	expectLog("判负形状", "行为探测未通过");
-} else {
+} else if (mode === "web" || mode === "web-broken" || mode === "web-nopeer") {
+	// ——— 0.3.0-rc.1 形状 ———
+	const authorize = (request, policy = "required") => webServer.authorize(request, policy);
+	const allowRequest = (label, request) => {
+		const admission = authorize(request);
+		if (admission?.kind !== "allow" || admission.peer === void 0) {
+			fail(`${label}: 期望 allow + peer，实际 ${JSON.stringify(admission)}`);
+		}
+	};
+	const denyRequest = (label, request) => {
+		const admission = authorize(request);
+		if (admission?.kind !== "deny") fail(`${label}: 期望被拒，实际 ${JSON.stringify(admission)}`);
+	};
+
+	if (mode === "web-nopeer") {
+		denyRequest("没有 browserPeer 时不得放行", SAME_HOST_REQUEST);
+		expectLog("判负形状", "browserPeer");
+	} else if (mode === "web-broken") {
+		// 上游不再 consult `webserver/authorize`：监听器装了也白装 → 必须判负。
+		denyRequest("准入没采纳放宽时不得放行", SAME_HOST_REQUEST);
+		expectLog("判负形状", "行为探测未通过");
+	} else {
+		// ① 跨站 iframe 的 index 入口：摘掉 token + 打标记 → 走普通派发直接渲染 index。
+		const entry = await driveRequest(bus, indexEntry(`?token=${LAUNCH_TOKEN}`, "cross-site"));
+		if (entry.url !== "/") fail(`index 入口应摘掉 token（url=/），实际 ${entry.url}`);
+		const marker = entry.headers["x-dsh-launcher-embed"];
+		if (typeof marker !== "string" || marker === "") fail("index 入口应打上内嵌标记头");
+		allowRequest("带标记的 index 请求", { headers: entry.headers, method: "GET", url: `/` });
+
+		// ② 错误 token：一个字都不许改（交回 DSH，让它按原判 303/401）。
+		const wrong = await driveRequest(bus, indexEntry("?token=WRONG", "cross-site"));
+		if (wrong.url !== "/?token=WRONG") fail(`错误 token 的入口不该被改写，实际 ${wrong.url}`);
+		if (wrong.headers["x-dsh-launcher-embed"] !== void 0) fail("错误 token 的入口不该打标记");
+		denyRequest("错误 token 的 index 请求", { headers: wrong.headers, method: "GET", url: "/" });
+
+		// ③ 同站 index（普通浏览器）：继续走原来的 303+cookie，不放宽。
+		const sameSite = await driveRequest(bus, indexEntry(`?token=${LAUNCH_TOKEN}`, "same-origin"));
+		if (sameSite.url !== `/?token=${LAUNCH_TOKEN}`) fail(`同站入口不该被改写，实际 ${sameSite.url}`);
+		denyRequest("同站 index 请求", { headers: sameSite.headers, method: "GET", url: "/" });
+
+		// ④ 内嵌文档自己的 /api（Origin 与 Host 同源）。
+		allowRequest("内嵌文档的 /api", SAME_HOST_REQUEST);
+		// ⑤ WebSocket：只带 Origin、没有 sec-fetch-site。
+		allowRequest("内嵌文档的 WebSocket", {
+			method: "GET",
+			url: "/api/remote.mux",
+			transport: "upgrade",
+			headers: { host: EMBED_HOST, origin: `http://${EMBED_HOST}` },
+		});
+		// ⑥ 启动器页面（白名单来源）。
+		//    0.3.0 起来源门搬进了 connection.isTrustedRequest，跨源白名单不再放宽
+		//    （启动器页面本来也不直接调 DSH 的 HTTP API，它只给 iframe 设 src）。
+		denyRequest("启动器页面的跨源请求", LAUNCHER_PAGE_REQUEST);
+		// ⑦ 陌生来源 / 陌生 Host（DNS rebinding）必须照原判。
+		denyRequest("陌生来源", STRANGER_REQUEST);
+		denyRequest("陌生 Host（DNS rebinding 形状）", REBINDING_REQUEST);
+		expectLog("放宽成功", "已放宽浏览器会话校验");
+	}
+} else if (mode !== "nopeer") {
 	expectPeer("内嵌文档自身请求（Origin 与 Host 同源）", SAME_HOST_REQUEST);
 	expectPeer("启动器页面请求（白名单来源）", LAUNCHER_PAGE_REQUEST);
 	expectLog("放宽成功", "已放宽浏览器会话校验");
+}
+
+// webserver 形状的 settle 是异步的（loader.await().then），等它跑完再报结论。
+await new Promise((resolve) => setTimeout(resolve, 50));
+
+for (const { label, needle } of logExpectations) {
+	if (!logs.some((line) => line.includes(needle))) {
+		fail(`${label}: 日志里没有「${needle}」\n${logs.join("\n")}`);
+	}
 }
 
 if (failures.length > 0) {

@@ -126,7 +126,7 @@ apply() 启动流程:
 ```
 
 - **重启流程**：工具调用（确认词 `restart-dsh` 不变）→ `POST /restart` → **收到 ack 才 `ctx.appExit(0)`**；POST 失败 → 工具报错"launcher 不可达"，**不退出**——比原"写完就走、碰运气"更稳，实例不会白死一次。
-- **能力**：`restartTool` / `themeReport`（settings 注入失败 → `{ok:false, reason}`，随握手上报）/ `embedRelax`（吸收 `dsh-self-mcp` 的 `relaxEmbedAuth`，内嵌 iframe 放宽会话校验）。
+- **能力**：`restartTool` / `themeReport`（settings 注入失败 → `{ok:false, reason}`，随握手上报）/ `embedRelax`（吸收 `dsh-self-mcp` 的 `relaxEmbedAuth`，内嵌 iframe 放宽会话校验；放宽按形状分派：≤0.2.x 打 `connection.browserAuth` 三处补丁，0.3.0+ 走 `webserver/authorize` bail + `webserver/request`，见插件 README「内嵌授权放宽」）。
 - **主题监听**：注入 `settings` 服务读 `ui-theme` namespace（`preference` 字段，`light|dark|system`）；注入失败不 fatal，仅 `themeReport={ok:false}`。
 - 重连退避、`agent.followup()` 优先/`session.prompt()` 回退注入续跑消息——沿用旧 `dsh-self-mcp`（已退役删除）的成熟套路，落在 [`embed/dsh-launcher-plugin/lib/index.js`](dsh-launcher/embed/dsh-launcher-plugin/lib/index.js) 里。
 

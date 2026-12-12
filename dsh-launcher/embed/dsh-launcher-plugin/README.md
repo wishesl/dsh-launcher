@@ -8,7 +8,7 @@
 0.2.6 起同一条线多接一个角色：**网页端即时通道**（见下），让"点启动器换主题"从
 "等 DSH 写完配置再采纳（约 300ms）"变成**页面当场变色（毫秒级）**。
 
-## 版本速览（当前 0.2.19）
+## 版本速览（当前 0.2.20）
 
 | 版本 | 变更 | 提交 |
 |---|---|---|
@@ -30,6 +30,7 @@
 | 0.2.17 | **启动日志收敛为三类痕迹**（去掉会话开始 / 已取得 appExit / 已取得 timer / 重复的"尝试交付"），见「启动日志只留三类痕迹」 | 本次 |
 | 0.2.18 | **修内嵌视图在 0.2.2-rc.1 上的整页 401**：上游把 index 请求改成 Fetch `Request`（头是 `Headers` 实例），插件按普通对象取 `sec-fetch-site` 恒为 undefined → 放宽补丁静默失效；`headerValue` 认 `Headers`，并补 index 行为探测（见「内嵌授权放宽」） | 本次 |
 | 0.2.19 | **设置导航图标改用 0.2.2 的官方槽** `settings.section.icon`：0.2.2 把齿轮包进 `span.navIcon`，老认领 CSS `> svg` 藏不住 → 「logo + 齿轮」两个图标；老 DSH 仍回退 DOM 认领（选择器已放宽） | 本次 |
+| 0.2.20 | **修内嵌视图在 0.3.0-rc.1 上的「没有 connection 服务」**：认证整个搬进 `host-authentication-token`，准入改成 `webserver/authorize` bail 事件；放宽按形状分派，新增 `relaxEmbedAuthWeb`（见「内嵌授权放宽」） | 本次 |
 
 > 能力或行为变更**必须** bump `package.json` 版本（启动器用「内置 vs 已装」版本比对分诊，见文末开发须知）。
 
@@ -203,30 +204,43 @@ unregister 先到，那样内嵌页会被自己的刷新拒掉、客户端 `disa
 
 完整推导与实测证据见 `doc/网页端即时通道实现方案.md`。
 
-## 内嵌授权放宽（embedRelax）——上游改过调用方向，别再只看"方法在不在"
+## 内嵌授权放宽（embedRelax）——上游换过三次形状，别再只看"方法在不在"
 
 启动器把 DSH 界面嵌进自己的跨源 iframe（父页面 `http://wails.localhost`），而 DSH 的会话
 cookie 是 `SameSite=Strict`：跨站 iframe 里的请求**永远不带它**。所以内嵌能打开，靠的是服务端
-半边打的三处补丁（`lib/index.js` 的 `relaxEmbedAuth`）：
+半边按**形状**分派的放宽（`lib/index.js` 的 `applyEmbedRelax`）：
 
-1. `authorizeIndex`：跨站 iframe 带有效 launch token → 直接渲染 index（跳过 303+cookie 往返）；
-2. `requestRejection`：放宽判据命中时不再报 rejection；
-3. `admit`：命中判据时把「没有会话 cookie」的 rejection 换成浏览器 peer。
-
-⚠️ **第 3 处是补出来的**，因为上游换过调用方向：
-
-| DSH 版本 | `/api` 的准入链 | 只覆盖 `requestRejection` |
+| DSH 形状 | 判据 | 放宽怎么做 |
 | --- | --- | --- |
-| ≤ 0.2.1-alpha.2（那时推荐 0.2.0-rc.2） | `admit()` 内部调 `requestRejection()` | 生效 |
-| ≥ 0.2.1-alpha.5（含 0.2.1-rc.1 / rc.2） | `admit()` 自带逻辑，`requestRejection()` 只是它的包装 | **死代码** |
+| ≤ 0.2.x | `connection.browserAuth` 还在 | 打三处补丁（`authorizeIndex` / `requestRejection` / `admit`），见 `relaxEmbedAuthLegacy` |
+| ≥ 0.3.0-rc.1 | 认证搬出 connection，只有一个 `webserver/authorize` bail 事件 | 见下（`relaxEmbedAuthWeb`） |
 
-⚠️ **index 的请求形状也换过一次（0.2.2-rc.1）**：`frontend-static` 不再把 node `req/res`
-交给 `authorizeIndex`，而是包成 Fetch `Request`（`headers` 是 `Headers` 实例）+ `{ writeHead, end }`
-响应壳（`serveResource` 里 `resource(new Request(target, { headers }))`）。按普通对象
-`headers["sec-fetch-site"]` 取恒为 `undefined` → 放宽判据不成立 → 跨站 iframe 的
-`/?token=…` 走 303+cookie（cookie 带不上）→ **整页** 401 `dsh web authentication required`。
-`headerValue` 现在两种载体都认（`Headers` 走 `.get()`）；「/api 401」与「整页 401」是两个
-不同形状的翻车点，探测各测一条。
+### 0.3.0-rc.1：`webserver/authorize` 的 bail 放宽
+
+上游把浏览器认证整个搬进了 `dsh-host-authentication-token`：index 的 token 兑换在
+`webserver/request` 里（成功后 303 → `./` 并种 `SameSite=Strict` cookie），`/api` 与 WebSocket
+的准入统一走 `webserver/authorize` —— `WebServer.authorize()` 里的 `ctx.bail(...)`，**第一个
+非空结论胜出**。`connection` 上只剩 `browserPeer` 与 `connection.authentication`，旧的三处补丁
+一个都挂不上（症状：能力面板「该组合没有 connection 服务」，内嵌入口直接置灰）。
+
+等价的两处放宽（都 `prepend`，必须排在 `connection` 自己的监听器之前）：
+
+1. `webserver/request`：跨站 iframe 的 `GET /?token=<有效 launch token>` **不走 303+cookie**，
+   而是摘掉 query、打一个本进程随机生成的标记头（`x-dsh-launcher-embed`），再走普通派发直接
+   渲染 index。token 从哪来：问 `webserver/entry-url` 事件（上游 `tokenLoginUrl()` 也这么取）。
+2. `webserver/authorize`：带标记头的 index 请求、以及内嵌文档自己发的 `/api` / WebSocket
+   （`Origin` 或 `Referer` 与请求 `Host` 同源）→ 发 `connection.browserPeer`。
+
+两条纪律：**Host/Origin 门照旧**（借 `connection.isTrustedRequest`，只把 `sec-fetch-site`
+这一项按放宽语义重判）——陌生来源、陌生 Host（DNS rebinding 形状）一律交回 DSH 原判；
+**不再放行跨源白名单**（0.2.x 的 `http://wails.localhost`）——0.3.0 的来源门就在
+`isTrustedRequest` 里，认白名单等于绕过它，而启动器页面本来也不直接调 DSH 的 HTTP API。
+
+⚠️ **历史坑（≤0.2.x）**：上游换过调用方向（`admit()` 与 `requestRejection()` 的包装关系反了）
+与 index 的请求形状（0.2.2-rc.1 起是 Fetch `Request`，头是 `Headers` 实例）。按普通对象
+`headers["sec-fetch-site"]` 取恒为 `undefined` → 判据不成立 → 跨站 iframe 的 `/?token=…`
+走 303+cookie（cookie 带不上）→ **整页** 401 `dsh web authentication required`。
+`headerValue` 现在两种载体都认（`Headers` 走 `.get()`）。
 
 失效时的症状很好认：**网页端（顶层标签页）一切正常，只有内嵌视图**每条 `/api` 401，web boot
 读不到 Cordis 清单 → 界面弹「Failed to load plugins / `web boot: 1 entry did not activate`」
@@ -234,11 +248,23 @@ cookie 是 `SameSite=Strict`：跨站 iframe 里的请求**永远不带它**。�
 **整页**只有一行 `dsh web authentication required; reopen the URL printed by dsh web.`。
 
 **纪律**：这一项的能力结论必须是**行为探测**（拿一个"不带 cookie、Origin 与 Host 同源"的合成
-请求真跑一遍 `admit`；index 则按上游真实形状——Fetch `Request` + 响应壳——真跑一遍
-`authorizeIndex`），不能是"`authorizeIndex` / `requestRejection` 在不在"——上游改动方向或
-请求形状时，方法两个都还在，形状探测会报 `true`，入口不置灰，用户只能撞 401。回归测试：
-`testdata/plugin-embed-harness.mjs`（四种形状 `new` / `old` / `fetch` / `nopeer`）+
-`TestEmbedRelaxCapabilityAcrossUpstreamShapes`（连真桥接断言能力上报）。
+请求真跑一遍 `admit`；0.3.0 形状则真跑一遍 `WebServer.authorize` 的 bail 链，index 按上游真实
+形状真跑一遍 `authorizeIndex`），不能是"方法在不在"——上游改动方向或请求形状时，方法两个都
+还在，形状探测会报 `true`，入口不置灰，用户只能撞 401。回归测试：
+`testdata/plugin-embed-harness.mjs`（七种形状 `new` / `old` / `fetch` / `nopeer` /
+`web` / `web-broken` / `web-nopeer`）+ `TestEmbedRelaxCapabilityAcrossUpstreamShapes`
+（连真桥接断言能力上报）。
+
+0.3.0-rc.1 真机实测（`--port 3099` 起的临时实例）：
+
+| 请求 | 放宽前 | 放宽后 |
+| --- | --- | --- |
+| 跨站 iframe `GET /?token=<有效>` | 303 + `Set-Cookie`（iframe 带不上） | **200 + index** |
+| 跨站 `GET /`（无 token） | 403 | 403（照原判） |
+| `POST /api`（无 cookie，Origin 同源） | 401 | 放行（404：路由对空信封的回答） |
+| `POST /api`（陌生 Origin） | 403 | 403 |
+| WebSocket `/api/remote.mux`（Origin 同源） | 401 | **101** |
+| 普通浏览器无 cookie | 401 | 401（不受影响） |
 
 ## 会话通知（0.2.14+）
 

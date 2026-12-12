@@ -1176,6 +1176,10 @@ function probeEmbedIndex(conn, launchToken) {
 /**
  * 放宽 DSH 的浏览器会话校验，让启动器能把界面嵌进自己的跨源 iframe。
  *
+ * ⚠️ 这一份只服务 **≤ 0.2.x 的形状**（`connection.browserAuth` + `authorizeIndex` +
+ * `requestRejection` / `admit`）。0.3.0-rc.1 把这套认证整个搬走了，见下方
+ * `relaxEmbedAuthWeb`；调度在 `applyEmbedRelax`。
+ *
  * 为什么必须放宽：DSH 的会话 cookie 是 `SameSite=Strict`（见 client-connection 的
  * sessionCookie），跨站 iframe 里的请求一律不带它。于是 `/?token=…` 虽然能过，
  * 但它返回的 303→`/` 那一步拿不到 cookie，直接 401 —— 界面永远打不开。
@@ -1200,11 +1204,11 @@ function probeEmbedIndex(conn, launchToken) {
  * 放宽只解决**认证**这一步：Host/Origin 门的结果、以及不命中判据的来源一律原样透传。
  * 结论写进能力（embedRelax）随握手上报：内嵌入口按它置灰，而不是让用户撞 401。
  */
-function relaxEmbedAuth(ctx) {
+function relaxEmbedAuthLegacy(ctx) {
 	const conn = ctx.get("connection");
 	if (conn === void 0 || conn.browserAuth === void 0) {
-		ctx.logger.info("[dsh-launcher-plugin] embed: 没有 connection service（非 web 组合），跳过");
-		setCapability("embedRelax", false, "该组合没有 connection 服务（非 web 组合），内嵌不适用");
+		ctx.logger.info("[dsh-launcher-plugin] embed: 老形状（connection.browserAuth）不在了，跳过");
+		setCapability("embedRelax", false, "connection 上没有 browserAuth（DSH 内部接口变了？），内嵌视图无法免登录");
 		return;
 	}
 	if (conn.__dshLauncherPluginEmbedPatched === true) {
@@ -1285,6 +1289,276 @@ function relaxEmbedAuth(ctx) {
 	ctx.logger.info(
 		`[dsh-launcher-plugin] embed: 已放宽浏览器会话校验（白名单来源: ${[...EMBED_ALLOWED_ORIGINS].join(", ")}）`
 	);
+}
+//#endregion
+
+//#region 内嵌支持（0.3.0+）：webserver/authorize 的 bail 放宽
+/**
+ * 0.3.0-rc.1 起浏览器会话认证整个搬出了 `connection`：
+ *   - index 的 token 兑换在 `dsh-host-authentication-token` 里（`webserver/request` 监听
+ *     `GET /?token=`），成功后 303 → `./` 并种一个 `SameSite=Strict` 的会话 cookie；
+ *   - 所有 HTTP / WebSocket 准入统一走 `webserver/authorize` 这个 **bail** 事件
+ *     （`WebServer.authorize()` 里的 `ctx.bail(...)`，第一个非空结论胜出）。
+ * `connection` 上只剩 `browserPeer` 与 `connection.authentication` —— 旧补丁依赖的三处
+ * （`browserAuth` / `authorizeIndex` / `requestRejection`）一个都不在了。
+ *
+ * 跨站 iframe 仍然拿不到那个 cookie（SameSite=Strict 在跨站请求里永远不发），所以这里等价地放宽两处：
+ *   ① `webserver/request`（prepend）：跨站 iframe 的 `GET /?token=<有效 launch token>`
+ *      不走 303+cookie，而是摘掉 query、打一个**只有本进程知道**的标记头，再走普通派发直接渲染 index；
+ *   ② `webserver/authorize`（prepend）：带标记头的 index 请求、以及内嵌文档自己发的
+ *      `/api` / WebSocket（Origin/Referer 与 Host 同源）一律发 owner peer。
+ * Host/Origin 门照旧（`connection.isTrustedRequest`，只把 `sec-fetch-site` 这一项按放宽语义重判）：
+ * 陌生来源、陌生 Host 一律交回 DSH 原判 —— 只免"认证"这一步，与 0.2.x 的放宽等价。
+ */
+/** index 入口的标记头。值在每个装载会话里随机生成，外部无法伪造（自己摘掉 token 之后才打上）。 */
+const EMBED_MARKER_HEADER = "x-dsh-launcher-embed";
+/** 进程级：一个进程只有一个 launch token（`host-authentication-token` 按进程生成，跨装载会话不变）。 */
+let embedLaunchToken = "";
+
+/** 从一条 entry URL 里记下 launch token（`?token=` 恰好一个且非空）。 */
+function noteEntryToken(urlText) {
+	if (typeof urlText !== "string" || urlText === "") return;
+	try {
+		const url = new URL(urlText);
+		const tokens = url.searchParams.getAll("token");
+		if (tokens.length === 1 && tokens[0] !== "") embedLaunchToken = tokens[0];
+	} catch {
+		// 解析不了就跳过：entry 形状变了由能力探测兜底
+	}
+}
+
+/**
+ * 取本次启动的 launch token。问 DSH 自己 —— `webserver/entry-url` 是**公开事件**
+ * （"Collect complete entry URLs for an advertised server address"），
+ * `dsh-host-authentication-token` 把自己带 token 的登录地址追加进来，上游
+ * `dsh-client-remote-connection` 的 `tokenLoginUrl()` 用的也是同一条路。
+ */
+function resolveLaunchToken(ctx, webServer) {
+	if (embedLaunchToken !== "") return embedLaunchToken;
+	let origin = "";
+	try {
+		const webApp = ctx.get("webApp");
+		origin = webApp?.getAdvertisedUrl?.() ?? webServer?.getOrigin?.() ?? "";
+	} catch {
+		origin = "";
+	}
+	if (typeof origin !== "string" || origin === "") return "";
+	const entries = [];
+	try {
+		ctx.emit(webServer, "webserver/entry-url", origin, entries);
+	} catch {
+		return "";
+	}
+	for (const entry of entries) noteEntryToken(entry?.url);
+	return embedLaunchToken;
+}
+
+/** 复制一份头，去掉给定的一项（node 普通对象与 Fetch `Headers` 都认）。 */
+function headersWithout(headers, name) {
+	const out = {};
+	if (headers === void 0 || headers === null) return out;
+	if (typeof headers.entries === "function") {
+		for (const [key, value] of headers.entries()) {
+			if (key.toLowerCase() !== name) out[key] = value;
+		}
+		return out;
+	}
+	for (const key of Object.keys(headers)) {
+		if (key.toLowerCase() !== name) out[key] = headers[key];
+	}
+	return out;
+}
+
+/**
+ * 请求来源是不是"自己人"：`Origin` / `Referer` 与请求 `Host` 同源（= 内嵌文档自己在调自己）。
+ *
+ * 两条纪律：
+ *   ① Host/Origin 门继续交给 `connection.isTrustedRequest`（挡住 DNS rebinding / 陌生 Host），
+ *      只把 `sec-fetch-site` 这一项按放宽语义重判 —— 否则跨站 iframe 里的请求会被它一律否掉；
+ *   ② **不再放行跨源白名单**（0.2.x 的 `http://wails.localhost`）。0.3.0 把来源门搬进了
+ *      `isTrustedRequest`，认白名单就等于绕过那道门；而启动器页面根本不会直接调 DSH 的
+ *      HTTP API（它只负责给 iframe 设 `src`），所以这条白名单本来就是历史遗留。
+ *      内嵌文档自己是 `Host` 同源，走 ① 就够。
+ */
+function embedSourceAllowed(conn, request) {
+	const headers = request?.headers;
+	if (headers === void 0 || headers === null) return false;
+	if (typeof conn?.isTrustedRequest !== "function") return false;
+	let trusted = false;
+	try {
+		trusted = conn.isTrustedRequest({ ...request, headers: headersWithout(headers, "sec-fetch-site") }) === true;
+	} catch {
+		return false;
+	}
+	if (!trusted) return false;
+	const host = headerValue(headers, "host");
+	const origin = headerValue(headers, "origin");
+	const referer = headerValue(headers, "referer");
+	return sameHost(origin, host) || sameHost(referer, host);
+}
+
+/** 跨站 iframe 的 index 入口：`GET /` 且只带一个 `token`，来源是另一个站点。 */
+function isCrossSiteIndexToken(req) {
+	if (req?.method !== "GET") return false;
+	if (headerValue(req?.headers, "sec-fetch-site") !== "cross-site") return false;
+	let url;
+	try {
+		url = new URL(req.url ?? "/", "http://dsh.invalid");
+	} catch {
+		return false;
+	}
+	if (url.pathname !== "/") return false;
+	return url.searchParams.getAll("token").length === 1;
+}
+
+/**
+ * **行为探测**：拿一个"不带 cookie、Origin 与 Host 同源"的合成请求走一遍真正的准入链
+ * （`WebServer.authorize` → `webserver/authorize` bail），看结论是不是我们放行的 peer。
+ * 形状在、语义变（上游不再 consult 这个 hook）时必须判负 —— 否则内嵌入口不置灰，用户只能撞 401。
+ */
+function probeEmbedAuthorize(webServer) {
+	if (typeof webServer?.authorize !== "function") return false;
+	const authority = EMBED_PROBE_AUTHORITY;
+	let admission;
+	try {
+		admission = webServer.authorize({
+			headers: { host: authority, origin: `http://${authority}` },
+			method: "POST",
+			url: new URL(`http://${authority}/api`),
+			transport: "http",
+			signal: new AbortController().signal,
+		}, "required");
+	} catch {
+		return false;
+	}
+	return admission !== void 0 && admission.kind === "allow" && admission.peer !== void 0;
+}
+
+function relaxEmbedAuthWeb(ctx) {
+	const conn = ctx.get("connection");
+	const webServer = ctx.get("webServer");
+	if (webServer === void 0) {
+		setCapability("embedRelax", false, "该组合没有 web 服务（非 web 组合），内嵌不适用");
+		return;
+	}
+	const peer = conn?.browserPeer;
+	if (peer === void 0) {
+		ctx.logger.warn("[dsh-launcher-plugin] embed: connection 上没有 browserPeer，内嵌免登录不可用（DSH 内部接口变了？）");
+		setCapability("embedRelax", false, "connection 上没有 browserPeer（DSH 内部接口变了？），内嵌视图无法免登录");
+		return;
+	}
+	const marker = randomUUID();
+	let reported = false;
+	const allow = () => (peer.signal?.aborted === true ? void 0 : { kind: "allow", peer });
+	const report = () => {
+		if (reported) return;
+		reported = true;
+		setCapability("embedRelax", true);
+		ctx.logger.info(
+			`[dsh-launcher-plugin] embed: 已放宽浏览器会话校验（webserver/authorize；白名单来源: ${[...EMBED_ALLOWED_ORIGINS].join(", ")}）`
+		);
+	};
+
+	// ① index 入口。必须 prepend：`dsh-host-authentication-token` 对 `/?token=` 是"处理完就不调
+	//    next()"，排在它后面等于永远看不到这个请求。
+	try {
+		ctx.on("webserver/request", async (request, response, next) => {
+			if (!isCrossSiteIndexToken(request)) return next();
+			if (!hasValidLaunchToken(request, resolveLaunchToken(ctx, webServer))) return next();
+			// 摘掉 token：之后那个 token 监听器不会再命中，普通派发按 `/` 渲染 index。
+			request.url = "/";
+			try {
+				request.headers[EMBED_MARKER_HEADER] = marker;
+			} catch {
+				// 头对象被冻住（形状变了）：标记没打上，下面 authorize 会按原判拒绝 —— 能力探测会判负
+			}
+			report();
+			await next();
+		}, { prepend: true });
+	} catch (error) {
+		ctx.logger.warn(`[dsh-launcher-plugin] embed: 挂 webserver/request 失败：${error?.message ?? String(error)}`);
+		setCapability("embedRelax", false, "挂不上 webserver/request（DSH 内部接口变了？），内嵌免登录不可用");
+		return;
+	}
+
+	// ② 准入放宽。prepend 才有意义：`connection` 自己也监听这个事件并会给出 deny（没 cookie），
+	//    bail 是"第一个非空结论胜出"。
+	try {
+		ctx.on("webserver/authorize", (request, policy) => {
+			if (policy === "deny") return void 0; // authorize() 不会为 deny 发事件，防御式
+			if (headerValue(request?.headers, EMBED_MARKER_HEADER) === marker) return allow();
+			if (!embedSourceAllowed(conn, request)) return void 0; // 陌生来源 / 陌生 Host：交回 DSH 原判
+			return allow();
+		}, { prepend: true });
+	} catch (error) {
+		ctx.logger.warn(`[dsh-launcher-plugin] embed: 挂 webserver/authorize 失败：${error?.message ?? String(error)}`);
+		setCapability("embedRelax", false, "挂不上 webserver/authorize（DSH 内部接口变了？），内嵌免登录不可用");
+		return;
+	}
+
+	// ③ 结论。token 要在**所有插件装完**之后才取（`host-authentication-token` 的监听器得先在）；
+	//    取不到不是结论（可能只是还没装配），面板保持中性，等真实内嵌请求到了再判。
+	const settle = () => {
+		// loader.await() 的回调可能在 fiber 拆掉之后才跑（双半包 #1 → #2）：整段包起来，
+		// 绝不让异常外逃（AGENTS.md §9.6 的老坑）。
+		try {
+			if (resolveLaunchToken(ctx, webServer) === "") {
+				ctx.logger.info("[dsh-launcher-plugin] embed: 还没取到 launch token，等真实内嵌请求再判定");
+				return;
+			}
+			if (!probeEmbedAuthorize(webServer)) {
+				setCapability(
+					"embedRelax",
+					false,
+					"DSH 的请求准入没有采纳放宽（上游改了内部实现？）：内嵌视图会一直 401 / 自动重连中"
+				);
+				ctx.logger.warn("[dsh-launcher-plugin] embed: 行为探测未通过（webserver/authorize 没采纳放宽）");
+				return;
+			}
+			report();
+		} catch (error) {
+			guardTrace(`内嵌能力探测失败（已忽略）：${error?.message ?? String(error)}`);
+		}
+	};
+	let loader = void 0;
+	try {
+		loader = ctx.get("loader");
+	} catch {
+		loader = void 0;
+	}
+	if (typeof loader?.await === "function") Promise.resolve(loader.await()).then(settle, settle);
+	else settle();
+}
+
+/**
+ * 内嵌放宽的**形状调度**：按"认证接口在哪儿"分派，不按版本号。
+ *   - `connection.browserAuth` 在 → ≤0.2.x 的老形状；
+ *   - 不在、但有 `webServer` → 0.3.0+ 的 `webserver/authorize` 形状；
+ *   - 两者都没有 → 非 web 组合（webServer 可能只是还没装配，所以等它一次，5s 后再下结论）。
+ */
+function applyEmbedRelax(ctx) {
+	const conn = ctx.get("connection");
+	if (conn === void 0) {
+		setCapability("embedRelax", false, "该组合没有 connection 服务（非 web 组合），内嵌不适用");
+		return;
+	}
+	if (conn.browserAuth !== void 0) {
+		relaxEmbedAuthLegacy(ctx);
+		return;
+	}
+	if (ctx.get("webServer") !== void 0) {
+		relaxEmbedAuthWeb(ctx);
+		return;
+	}
+	let handled = false;
+	ctx.inject(["webServer"], (webCtx) => {
+		if (handled) return;
+		handled = true;
+		relaxEmbedAuthWeb(webCtx);
+	});
+	armTimeout("内嵌能力兜底", () => {
+		if (!handled) setCapability("embedRelax", false, "该组合没有 web 服务（非 web 组合），内嵌不适用");
+	}, 5000, ctx);
 }
 //#endregion
 
@@ -1451,9 +1725,9 @@ function apply(ctx) {
 	// 这一行，而不是每条路径各打一行 —— 启动日志只留「已装载 / 会话收尾 / 撞名」三类痕迹。
 	restartTrace(`已装载（plugin ${pluginVersion() || "?"}，pid ${process.pid}，第 ${s.id} 次 apply）`);
 
-	// 0) 内嵌支持：connection service 就绪后放宽浏览器会话校验（只有 web 组合才有它）
+	// 0) 内嵌支持：connection service 就绪后放宽浏览器会话校验（只有 web 组合才有 web 服务）
 	ctx.inject(["connection"], (connectionCtx) => {
-		relaxEmbedAuth(connectionCtx);
+		applyEmbedRelax(connectionCtx);
 	});
 
 	// 0.5) 退出入口：DSH 的 appExit 由 dsh-cmdline 在 host ctx 上 provide（web 组合里

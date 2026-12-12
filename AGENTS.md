@@ -262,6 +262,16 @@ cd dsh-launcher && wails build
    成立；两个页面同时接进来会互踢成 **2 次/秒**的无限振荡（被踢那页 500ms 重连，退避在握手成功时清零）。所以**不要**
    把门禁去掉、也**不要**改成集合语义/页面侧选举来"兜住"多页面 —— 门禁之下单槽语义是对的。
    推导与证据见 `doc/网页端即时通道实现方案.md`。
+8. **内嵌放宽按「认证接口在哪儿」分派，不按版本号。** 判据只有一条：`connection.browserAuth` 在不在。
+   在 → ≤0.2.x 的三处补丁（`relaxEmbedAuthLegacy`）；不在且有 `webServer` → 0.3.0+ 的
+   `relaxEmbedAuthWeb`（`webserver/request` 截住跨站 `GET /?token=` 直接渲染 index + 打随机标记头，
+   `webserver/authorize` bail 时给 `browserPeer`）。两个监听器都必须 `prepend`：前者要抢在
+   `host-authentication-token`（它对 `/?token=` 处理完不调 `next`）之前，后者要抢在 `connection`
+   自己的 deny 之前。**Host/Origin 门照旧**，借 `connection.isTrustedRequest`（只把 `sec-fetch-site`
+   一项按放宽语义重判），陌生来源、陌生 Host 一律交回 DSH；**不要**再放行跨源白名单。
+   launch token 从公开事件 `webserver/entry-url` 取（上游 `tokenLoginUrl()` 同一条路），别去碰
+   认证插件内部对象。能力结论必须是**行为探测**（真跑一遍 `WebServer.authorize` 的 bail 链）。
+   证据与真机实测表见插件的 README「内嵌授权放宽」；回归测试是 harness 的七种形状 + 一条连真桥接的 Go test。
 
 入口：实例页标题右侧的「兼容性检查」按钮（`InstancesView` 的 `.compat-check-btn`）。有问题的实例数直接
 落在按钮上（**只统计已跑起来（ready/running）的实例** —— 启动中不判定，否则"报告还没上报"会一直误报；
@@ -299,5 +309,4 @@ gnome-shell），这条链**从不读 `~/.bashrc`**；而 nvm / fnm / volta / as
 ⚠️ 打包成 deb/rpm/AppImage 都不改变这个结论（Flatpak/snap 反而更糟：沙箱里 PATH 固定、`$HOME` 也不是真实家目录）；
    决定因素只有"启动器进程自己的 PATH"。纯逻辑（PATH 合并、nvm 版本挑选、`env -0` 解析）刻意不加 build tag，
    在 Windows 上也能 `go test` 覆盖。
-
 

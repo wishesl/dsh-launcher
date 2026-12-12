@@ -103,13 +103,36 @@ func TestBridgeEndToEndWithRealPlugin(t *testing.T) {
 	}
 }
 
+// waitCapability 等到该实例的握手报告里出现某一项能力（重连 / 增量 hello 会替换整份报告）。
+//
+// 为什么不能直接用 waitHandshake：0.3.0 形状的结论是**异步**出的（插件等 loader 装完、
+// 再探测一次准入才写能力），首帧 hello 里可能还没有这一项。这里等到的是最新那次 hello。
+func waitCapability(t *testing.T, b *launcherBridge, id, launchID, capID string) pluginCapabilityReport {
+	t.Helper()
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		if r, ok := b.handshake(id); ok && r.LaunchID == launchID {
+			for _, c := range r.Capabilities {
+				if c.ID == capID {
+					return r
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("6s 内没有出现 launchID=%s 的 %s 能力", launchID, capID)
+	return pluginCapabilityReport{}
+}
+
 // 内嵌授权放宽（embedRelax）的契约测试：跑真插件代码（testdata/plugin-embed-harness.mjs
-// 提供假 connection service），把上游两种「调用方向」和一种翻车形状都钉住：
+// 提供假 connection / webServer service），把上游几种形状都钉住：
 //
 //	新形状（0.2.1-alpha.5 起：`requestRejection` 只是 `admit` 的包装、/api 直接调 admit）→ true；
 //	老形状（≤0.2.1-alpha.2：`admit` 委托 `requestRejection`，覆盖后者即生效）→ 也必须 true；
 //	0.2.2-rc.1 形状（index 请求是 Fetch `Request`，头是 `Headers` 实例）→ 必须 true；
-//	翻车形状（`admit` 自带逻辑、又拿不到 browserPeer）→ 必须 false。
+//	0.3.0-rc.1 形状（认证搬出 connection，准入走 `webserver/authorize` bail 事件）→ 必须 true；
+//	翻车形状（`admit` 自带逻辑又拿不到 browserPeer / 没有 browserPeer / 上游不再 consult
+//	`webserver/authorize`）→ 必须 false。
 //
 // 为什么要连真桥接：能力是随握手上报的，而**假阳性**（形状在、语义变）会让内嵌入口不置灰，
 // 用户只能撞 401 —— 0.2.1-rc.1 与 0.2.2-rc.1 就是这么翻的（前者每条 /api 401、后者整页
@@ -132,6 +155,9 @@ func TestEmbedRelaxCapabilityAcrossUpstreamShapes(t *testing.T) {
 		{mode: "new", want: true},     // 0.2.1-rc.1 的调用方向
 		{mode: "old", want: true},     // 0.2.0-rc.2 的调用方向（向后兼容）
 		{mode: "fetch", want: true},   // 0.2.2-rc.1：index 请求变 Fetch Request
+		{mode: "web", want: true},     // 0.3.0-rc.1：webserver/authorize bail 事件
+		{mode: "web-broken", want: false}, // 上游不再 consult 那个事件 → 判负
+		{mode: "web-nopeer", want: false}, // 没有 browserPeer → 判负
 		{mode: "nopeer", want: false}, // 再改一次 → 必须判负
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -172,7 +198,9 @@ func TestEmbedRelaxCapabilityAcrossUpstreamShapes(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- cmd.Wait() }()
 
-			report := waitHandshake(t, app.bridge, "inst-a", "L1")
+			// 0.3.0 形状的结论是异步出的（插件等 loader.await() 后再探测），这里等到
+			// embedRelax 真正出现在报告里 —— 等到的是**最新**那次 hello，不是首帧。
+			report := waitCapability(t, app.bridge, "inst-a", "L1", "embedRelax")
 			found := false
 			for _, c := range report.Capabilities {
 				if c.ID != "embedRelax" {
