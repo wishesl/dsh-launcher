@@ -31,6 +31,7 @@
 | 0.2.18 | **修内嵌视图在 0.2.2-rc.1 上的整页 401**：上游把 index 请求改成 Fetch `Request`（头是 `Headers` 实例），插件按普通对象取 `sec-fetch-site` 恒为 undefined → 放宽补丁静默失效；`headerValue` 认 `Headers`，并补 index 行为探测（见「内嵌授权放宽」） | 本次 |
 | 0.2.19 | **设置导航图标改用 0.2.2 的官方槽** `settings.section.icon`：0.2.2 把齿轮包进 `span.navIcon`，老认领 CSS `> svg` 藏不住 → 「logo + 齿轮」两个图标；老 DSH 仍回退 DOM 认领（选择器已放宽） | 本次 |
 | 0.2.20 | **修内嵌视图在 0.3.0-rc.1 上的「没有 connection 服务」**：认证整个搬进 `host-authentication-token`，准入改成 `webserver/authorize` bail 事件；放宽按形状分派，新增 `relaxEmbedAuthWeb`（见「内嵌授权放宽」） | 本次 |
+| 0.2.21 | **修内嵌视图「改了局域网地址后打不开」**：新 Chromium（Edge / WebView2 158+）对**跨站子帧导航**剥掉全部 `Sec-Fetch-*`，入口判据只认 `sec-fetch-site: cross-site` 于是永不命中 → 303 → 401（还带 `frame-ancestors 'none'`）→ 视图被拦；改为「有 Sec-Fetch 用 Sec-Fetch，没有就看 Referer 是否跨源」 | 本次 |
 
 > 能力或行为变更**必须** bump `package.json` 版本（启动器用「内置 vs 已装」版本比对分诊，见文末开发须知）。
 
@@ -235,6 +236,21 @@ cookie 是 `SameSite=Strict`：跨站 iframe 里的请求**永远不带它**。�
 这一项按放宽语义重判）——陌生来源、陌生 Host（DNS rebinding 形状）一律交回 DSH 原判；
 **不再放行跨源白名单**（0.2.x 的 `http://wails.localhost`）——0.3.0 的来源门就在
 `isTrustedRequest` 里，认白名单等于绕过它，而启动器页面本来也不直接调 DSH 的 HTTP API。
+
+⚠️ **入口判据不能只看 `sec-fetch-site`（0.2.21 踩过）。** 2026 年的 Chromium —— Edge 159 /
+WebView2 158 实测 —— 对**跨站子帧导航**会把整个 `Sec-Fetch-*` 头剥掉，只留 `Referer`：
+
+| 请求 | `sec-fetch-site` | `sec-fetch-dest` | Referer |
+| --- | --- | --- | --- |
+| 地址栏直接打开 | `none` | `document` | 无 |
+| 跨站 iframe 里的 index | **无** | **无** | `http://wails.localhost/` |
+| 内嵌文档自己的 `/api` | `same-origin` | `empty` | 同源 |
+
+所以按「`=== "cross-site"`」判会**永远不命中**入口 → DSH 走 303+cookie（跨站 iframe 带不上）
+→ 401 页（还带 `frame-ancestors 'none'`，浏览器直接把帧拦掉）。现在的判据是三步：
+① 有 `sec-fetch-site` → 只认 `cross-site`（`none`/`same-*` 交回 DSH 走 cookie，普通浏览器更好）；
+② 没有 `sec-fetch-site` 但有 `sec-fetch-dest` → 只认 `iframe`；③ 两者都没有 → `Referer` 与
+请求 `Host` **不同源**就是内嵌。回归测试在 harness 的 `web` 模式里钉住了这四种形状。
 
 ⚠️ **历史坑（≤0.2.x）**：上游换过调用方向（`admit()` 与 `requestRejection()` 的包装关系反了）
 与 index 的请求形状（0.2.2-rc.1 起是 Fetch `Request`，头是 `Headers` 实例）。按普通对象

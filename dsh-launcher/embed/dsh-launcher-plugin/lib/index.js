@@ -1397,10 +1397,24 @@ function embedSourceAllowed(conn, request) {
 	return sameHost(origin, host) || sameHost(referer, host);
 }
 
-/** 跨站 iframe 的 index 入口：`GET /` 且只带一个 `token`，来源是另一个站点。 */
-function isCrossSiteIndexToken(req) {
+/**
+ * 跨站 iframe 的 index 入口：`GET /` 且只带一个 `token`。
+ *
+ * ⚠️ 判"跨站"不能只看 `sec-fetch-site`：2026 年的 Chromium（Edge / WebView2 158+ 实测）
+ * 对**跨站子帧导航**会把整个 `Sec-Fetch-*` 头全部剥掉，只留 `Referer`。真机上
+ * `Sec-Fetch-Site` 因此是 undefined，按 `=== "cross-site"` 判会让入口永远不走放宽 →
+ * DSH 走 303 + `SameSite=Strict` cookie（跨站 iframe 带不上）→ 401 页（还带
+ * `frame-ancestors 'none'`）→ 内嵌视图直接被浏览器拦掉。
+ *
+ * 所以分三步判，前一步有结论就不再看后面：
+ *   ① 有 `sec-fetch-site`：只认 `cross-site`（`none` = 地址栏输入、`same-*` = 同站，
+ *      这两种交回 DSH 走 303+cookie，普通浏览器拿会话 cookie 更好）；
+ *   ② 没有 `sec-fetch-site` 但有 `sec-fetch-dest`：`iframe` 才认；
+ *   ③ 两者都没有：看 `Referer` 与请求 `Host` 是否同源 —— 不同源就是内嵌。
+ *      （同站 iframe / 地址栏直接打开都没有这个特征，不会误伤。）
+ */
+function isEmbedIndexToken(req) {
 	if (req?.method !== "GET") return false;
-	if (headerValue(req?.headers, "sec-fetch-site") !== "cross-site") return false;
 	let url;
 	try {
 		url = new URL(req.url ?? "/", "http://dsh.invalid");
@@ -1408,7 +1422,15 @@ function isCrossSiteIndexToken(req) {
 		return false;
 	}
 	if (url.pathname !== "/") return false;
-	return url.searchParams.getAll("token").length === 1;
+	if (url.searchParams.getAll("token").length !== 1) return false;
+	const headers = req.headers;
+	const site = headerValue(headers, "sec-fetch-site");
+	if (site !== void 0) return site === "cross-site";
+	const dest = headerValue(headers, "sec-fetch-dest");
+	if (dest !== void 0) return dest === "iframe";
+	const host = headerValue(headers, "host");
+	const referer = headerValue(headers, "referer");
+	return typeof host === "string" && host !== "" && typeof referer === "string" && !sameHost(referer, host);
 }
 
 /**
@@ -1432,6 +1454,25 @@ function probeEmbedAuthorize(webServer) {
 		return false;
 	}
 	return admission !== void 0 && admission.kind === "allow" && admission.peer !== void 0;
+}
+
+/**
+ * **行为探测（index 入口）**：拿"内嵌 iframe 的真实头形状"走一遍入口判据 ——
+ * 没有 `Sec-Fetch-*`、`Referer` 跨源（2026 的 Chromium 实测就是这个形状），
+ * 再确认有效 token 能同时通过校验。判据退回 `sec-fetch-site` 单条件时这里必须判负。
+ */
+function probeEmbedIndexEntry(launchToken) {
+	if (typeof launchToken !== "string" || launchToken === "") return false;
+	const request = {
+		method: "GET",
+		url: `/?token=${encodeURIComponent(launchToken)}`,
+		headers: { host: EMBED_PROBE_AUTHORITY, referer: "http://launcher.invalid/" },
+	};
+	try {
+		return isEmbedIndexToken(request) && hasValidLaunchToken(request, launchToken);
+	} catch {
+		return false;
+	}
 }
 
 function relaxEmbedAuthWeb(ctx) {
@@ -1463,7 +1504,7 @@ function relaxEmbedAuthWeb(ctx) {
 	//    next()"，排在它后面等于永远看不到这个请求。
 	try {
 		ctx.on("webserver/request", async (request, response, next) => {
-			if (!isCrossSiteIndexToken(request)) return next();
+			if (!isEmbedIndexToken(request)) return next();
 			if (!hasValidLaunchToken(request, resolveLaunchToken(ctx, webServer))) return next();
 			// 摘掉 token：之后那个 token 监听器不会再命中，普通派发按 `/` 渲染 index。
 			request.url = "/";
@@ -1502,7 +1543,8 @@ function relaxEmbedAuthWeb(ctx) {
 		// loader.await() 的回调可能在 fiber 拆掉之后才跑（双半包 #1 → #2）：整段包起来，
 		// 绝不让异常外逃（AGENTS.md §9.6 的老坑）。
 		try {
-			if (resolveLaunchToken(ctx, webServer) === "") {
+			const launchToken = resolveLaunchToken(ctx, webServer);
+			if (launchToken === "") {
 				ctx.logger.info("[dsh-launcher-plugin] embed: 还没取到 launch token，等真实内嵌请求再判定");
 				return;
 			}
@@ -1513,6 +1555,15 @@ function relaxEmbedAuthWeb(ctx) {
 					"DSH 的请求准入没有采纳放宽（上游改了内部实现？）：内嵌视图会一直 401 / 自动重连中"
 				);
 				ctx.logger.warn("[dsh-launcher-plugin] embed: 行为探测未通过（webserver/authorize 没采纳放宽）");
+				return;
+			}
+			if (!probeEmbedIndexEntry(launchToken)) {
+				setCapability(
+					"embedRelax",
+					false,
+					"index 入口判据没命中内嵌形状（上游改了请求头？）：内嵌视图会 303 / 401"
+				);
+				ctx.logger.warn("[dsh-launcher-plugin] embed: index 入口探测未通过");
 				return;
 			}
 			report();

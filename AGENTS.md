@@ -284,6 +284,11 @@ cd dsh-launcher && wails build
    launch token 从公开事件 `webserver/entry-url` 取（上游 `tokenLoginUrl()` 同一条路），别去碰
    认证插件内部对象。能力结论必须是**行为探测**（真跑一遍 `WebServer.authorize` 的 bail 链）。
    证据与真机实测表见插件的 README「内嵌授权放宽」；回归测试是 harness 的七种形状 + 一条连真桥接的 Go test。
+   ⚠️ **入口判据不能只看 `sec-fetch-site`**：Edge / WebView2 158+ 对跨站子帧导航会把整个
+   `Sec-Fetch-*` 剥掉（只剩 `Referer`）。按 `=== "cross-site"` 判会永不命中 → 303+cookie →
+   401 页带 `frame-ancestors 'none'` → 内嵌视图被浏览器拦掉（症状是「改了局域网地址就打不开」）。
+   正确判据：有 `sec-fetch-site` 只认 `cross-site`；没有就看 `sec-fetch-dest` 是否 `iframe`；
+   两者都缺时用「`Referer` 与请求 `Host` 不同源」兜底。
 
 入口：实例页标题右侧的「兼容性检查」按钮（`InstancesView` 的 `.compat-check-btn`）。有问题的实例数直接
 落在按钮上（**只统计已跑起来（ready/running）的实例** —— 启动中不判定，否则"报告还没上报"会一直误报；

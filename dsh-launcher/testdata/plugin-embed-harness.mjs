@@ -264,10 +264,10 @@ async function driveRequest(bus, request) {
 	return request;
 }
 
-const indexEntry = (search, site) => ({
+const indexEntry = (search, site, extra = {}) => ({
 	method: "GET",
 	url: `/${search}`,
-	headers: { host: EMBED_HOST, ...(site === void 0 ? {} : { "sec-fetch-site": site }) },
+	headers: { host: EMBED_HOST, ...(site === void 0 ? {} : { "sec-fetch-site": site }), ...extra },
 });
 
 const embedMode = mode === "web" || mode === "web-broken" || mode === "web-nopeer";
@@ -384,6 +384,38 @@ if (mode === "fetch") {
 		const sameSite = await driveRequest(bus, indexEntry(`?token=${LAUNCH_TOKEN}`, "same-origin"));
 		if (sameSite.url !== `/?token=${LAUNCH_TOKEN}`) fail(`同站入口不该被改写，实际 ${sameSite.url}`);
 		denyRequest("同站 index 请求", { headers: sameSite.headers, method: "GET", url: "/" });
+
+		// ③b 没有 Sec-Fetch-*、只有跨源 Referer（Edge / WebView2 158+ 的真实形状）：
+		//     必须照样认成内嵌入口，否则 303 → 401 页（还带 frame-ancestors 'none'）。
+		const noFetch = await driveRequest(
+			bus,
+			indexEntry(`?token=${LAUNCH_TOKEN}`, void 0, { referer: "http://wails.localhost/" })
+		);
+		if (noFetch.url !== "/") fail(`没有 Sec-Fetch-* 的 iframe 入口也应摘掉 token，实际 ${noFetch.url}`);
+		if (typeof noFetch.headers["x-dsh-launcher-embed"] !== "string") {
+			fail("没有 Sec-Fetch-* 的 iframe 入口也应打上内嵌标记");
+		}
+		allowRequest("无 Sec-Fetch-* + 跨源 Referer 的 index", { headers: noFetch.headers, method: "GET", url: "/" });
+
+		// ③c 地址栏直接打开（sec-fetch-site: none）：不该改写，让 DSH 种 cookie。
+		const typed = await driveRequest(bus, indexEntry(`?token=${LAUNCH_TOKEN}`, "none"));
+		if (typed.url !== `/?token=${LAUNCH_TOKEN}`) fail(`地址栏打开不该被改写，实际 ${typed.url}`);
+
+		// ③d 同源 iframe（Referer 与 Host 同源、又没有 Sec-Fetch-*）：不认（同站 cookie 本来就能用）。
+		const sameHostIframe = await driveRequest(
+			bus,
+			indexEntry(`?token=${LAUNCH_TOKEN}`, void 0, { referer: `http://${EMBED_HOST}/inner` })
+		);
+		if (sameHostIframe.url !== `/?token=${LAUNCH_TOKEN}`) {
+			fail(`同源 iframe 入口不该被改写，实际 ${sameHostIframe.url}`);
+		}
+
+		// ③e 只有 sec-fetch-dest: iframe（没有 site、也没有 Referer）：认。
+		const destOnly = await driveRequest(
+			bus,
+			indexEntry(`?token=${LAUNCH_TOKEN}`, void 0, { "sec-fetch-dest": "iframe" })
+		);
+		if (destOnly.url !== "/") fail(`sec-fetch-dest: iframe 的入口应被认，实际 ${destOnly.url}`);
 
 		// ④ 内嵌文档自己的 /api（Origin 与 Host 同源）。
 		allowRequest("内嵌文档的 /api", SAME_HOST_REQUEST);
