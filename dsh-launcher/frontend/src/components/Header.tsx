@@ -25,7 +25,8 @@ interface Props {
   // Process-managed running instance (运行中… fallback + 重启 button).
   dshLive: Instance | null;
   onRestartDsh: () => void;
-  onOpenWeb: (url: string) => void;
+  /** 打开 DSH web：优先带 token 的地址（点开即登录），拿不到再退回展示地址。 */
+  onOpenWeb: (instanceId: string, url: string) => void;
   // Right-side run-log drawer toggle (permanent header button).
   logsOpen: boolean;
   logsLive: boolean;
@@ -194,7 +195,7 @@ export default function Header({
         >
           <span className={`dot ${ready ? 'dot-live' : running ? 'dot-warn' : ''}`} />
           {ready ? (
-            <button className="dsh-chip-open" onClick={() => onOpenWeb(serviceLive!.url)}>
+            <button className="dsh-chip-open" onClick={() => onOpenWeb(serviceLive!.id, serviceLive!.url)}>
               DSH 已就绪 · v{serviceLive!.name}
             </button>
           ) : running ? (

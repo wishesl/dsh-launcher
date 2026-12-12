@@ -28,8 +28,9 @@ interface Props {
   onStop: (id: string) => void;
   onInstall: (id: string) => void;
   onMask: (inst: Instance) => void;
-  onOpen: (url: string) => void;
-  onCopyUrl: (url: string) => void;
+  /** 打开 DSH web（实例 id + 展示地址）：上层会优先换成带 token 的地址，点开即登录。 */
+  onOpen: (instanceId: string, url: string) => void;
+  onCopyUrl: (instanceId: string, url: string) => void;
   onEdit: (inst: Instance) => void;
   onDelete: (id: string) => void;
   onSelectLog: (id: string) => void;
@@ -128,7 +129,7 @@ export default function InstanceCard({
   // 去掉独立的「打开」按钮后，服务标签就是这台实例打开 DSH web 的入口：
   // 左键打开（仅"已就绪"时可用），右键复制地址。
   const svcTagTitle = canOpen
-    ? `在浏览器打开 DSH web：${displayUrl}\n右键复制地址`
+    ? `在浏览器打开 DSH web：${displayUrl}\n（会用本次会话令牌登录，点开即可用）\n右键复制地址`
     : `${svcTag.title}\n服务可达后才能打开；右键可复制地址`;
 
   // 安装/初始化按钮：源码实例是"初始化+构建"，本地无副本是"安装"，其余是"重装"。
@@ -261,8 +262,8 @@ export default function InstanceCard({
                 type="button"
                 className={`tag ${svcTag.cls} instance-svc-tag${canOpen ? '' : ' is-static'}`}
                 aria-disabled={!canOpen}
-                onClick={() => { if (canOpen) onOpen(displayUrl); }}
-                onContextMenu={(e) => { e.preventDefault(); onCopyUrl(displayUrl); }}
+                onClick={() => { if (canOpen) onOpen(instance.id, displayUrl); }}
+                onContextMenu={(e) => { e.preventDefault(); onCopyUrl(instance.id, displayUrl); }}
                 title={svcTagTitle}
               >
                 {svcTag.text}

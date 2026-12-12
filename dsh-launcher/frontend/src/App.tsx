@@ -674,20 +674,39 @@ export default function App() {
     }
   };
 
-  const openWeb = (url: string) => {
-    try {
-      BrowserOpenURL(url);
-    } catch (e) {
-      showToast('打开浏览器失败: ' + errMsg(e), 'error');
-    }
-  };
+  // 「打开 / 复制 DSH web 地址」优先用**带 token** 的那个：外部浏览器顶层打开会 303 种 cookie，
+  // 等于完成一次真实登录（也会出现在 DSH 的「设备管理」里）。不带 token 的地址在外部浏览器里
+  // 只会停在 401「dsh web authentication required」—— 那是给内嵌 iframe 之外的人看的死链接。
+  // 拿不到 token 地址（实例不是启动器拉起的、或启动横幅还没出）时退回展示地址。
+  const webAddressFor = useCallback(async (instanceId: string, fallbackUrl: string): Promise<string> => {
+    if (!instanceId) return fallbackUrl;
+    const tokenUrl = await api.getEmbedURL(instanceId).catch(() => '');
+    return tokenUrl || fallbackUrl;
+  }, []);
 
-  const copyUrl = (url: string) => {
-    navigator.clipboard
-      .writeText(url)
-      .then(() => showToast('地址已复制'))
-      .catch(() => showToast('复制失败: ' + url, 'error'));
-  };
+  const openWeb = useCallback(
+    async (instanceId: string, fallbackUrl: string) => {
+      try {
+        BrowserOpenURL(await webAddressFor(instanceId, fallbackUrl));
+      } catch (e) {
+        showToast('打开浏览器失败: ' + errMsg(e), 'error');
+      }
+    },
+    [webAddressFor, showToast]
+  );
+
+  const copyWebUrl = useCallback(
+    async (instanceId: string, fallbackUrl: string) => {
+      const url = await webAddressFor(instanceId, fallbackUrl);
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast(url.includes('token=') ? '已复制带登录令牌的地址（可直接打开，勿公开分享）' : '地址已复制');
+      } catch {
+        showToast('复制失败: ' + url, 'error');
+      }
+    },
+    [webAddressFor, showToast]
+  );
 
   const hideToTray = () => {
     api.hideToTray().catch((e) => showToast('隐藏失败: ' + errMsg(e), 'error'));
@@ -1073,7 +1092,7 @@ export default function App() {
               onInstall={install}
               onMask={setMaskFor}
               onOpen={openWeb}
-              onCopyUrl={copyUrl}
+              onCopyUrl={copyWebUrl}
               onEdit={(inst) => setModal({ mode: 'edit', instance: inst })}
               onDelete={remove}
               onSelectLog={selectLog}

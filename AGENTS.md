@@ -91,6 +91,9 @@
   **图标 + 文字**（`lucide-react`），顺序：安装·重装 / 初始化｜屏蔽插件｜查看日志｜编辑｜删除。
 - **没有独立的「打开」按钮**：卡片上打开 DSH web 的入口就是「已就绪」标签（`button.instance-svc-tag`，
   带 `ExternalLink` 小图标）——左键打开（只有服务可达时才可点，否则 `aria-disabled` + `is-static`），**右键复制地址**。
+  ⚠️ 左键打开与右键复制都必须走**带 token 的地址**（`GetEmbedURL`，拿不到才回退 `ServiceState.URL`）：
+  `ServiceState.URL` 不带 token，外部浏览器打开只会停在 401；带 token 的那个顶层打开会 303 种 cookie，
+  等于完成一次真实登录（所以也才会出现在 DSH 的「设备管理」里）。复制时要提示「带登录令牌、勿公开分享」。
 - **主操作（启动/停止）单独一个、固定在最右上角**：启动是 `btn-primary`（实心，`Play` 图标）、
   停止是 `btn-ghost`（`Square` 图标），`.inst-power` 定宽所以两种状态不跳位。
 - **窄档（卡片 ≤760px）只有一条规则：操作区往左压，什么都不换行**（用户原话："右边按钮直接在左边之上给他

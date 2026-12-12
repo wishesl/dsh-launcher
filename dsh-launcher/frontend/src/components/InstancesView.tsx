@@ -17,8 +17,8 @@ interface Props {
   onStop: (id: string) => void;
   onInstall: (id: string) => void;
   onMask: (inst: Instance) => void;
-  onOpen: (url: string) => void;
-  onCopyUrl: (url: string) => void;
+  onOpen: (instanceId: string, url: string) => void;
+  onCopyUrl: (instanceId: string, url: string) => void;
   onEdit: (inst: Instance) => void;
   onDelete: (id: string) => void;
   onSelectLog: (id: string) => void;
